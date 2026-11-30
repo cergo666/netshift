@@ -108,7 +108,7 @@
     "call": "Active",
     "key": "Active",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:281"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:298"
     ]
   },
   {
@@ -157,14 +157,14 @@
     "call": "Add your own domains: choose Dynamic List (one per row) or Text List (free-form), or Disabled to skip",
     "key": "Add your own domains: choose Dynamic List (one per row) or Text List (free-form), or Disabled to skip",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1775"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1791"
     ]
   },
   {
     "call": "Add your own subnets or IPs: choose Dynamic List (one per row) or Text List (free-form), or Disabled to skip",
     "key": "Add your own subnets or IPs: choose Dynamic List (one per row) or Text List (free-form), or Disabled to skip",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1865"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1881"
     ]
   },
   {
@@ -192,14 +192,14 @@
     "call": "Ads (sing-geosite category-ads, for a Block section)",
     "key": "Ads (sing-geosite category-ads, for a Block section)",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2008"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2024"
     ]
   },
   {
     "call": "Ads and trackers (sing-geosite category-ads-all, for a Block section)",
     "key": "Ads and trackers (sing-geosite category-ads-all, for a Block section)",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2004"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2020"
     ]
   },
   {
@@ -278,14 +278,14 @@
     "call": "Apply lists only to these IPs",
     "key": "Apply lists only to these IPs",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2117"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2133"
     ]
   },
   {
     "call": "Ask for a user name and a password. Without a login anyone in your network can use this proxy. If the login is not complete the proxy is not created at all.",
     "key": "Ask for a user name and a password. Without a login anyone in your network can use this proxy. If the login is not complete the proxy is not created at all.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2247"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2263"
     ]
   },
   {
@@ -306,14 +306,14 @@
     "call": "At least one valid domain must be specified. Comments-only content is not allowed.",
     "key": "At least one valid domain must be specified. Comments-only content is not allowed.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1837"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1853"
     ]
   },
   {
     "call": "At least one valid subnet or IP must be specified. Comments-only content is not allowed.",
     "key": "At least one valid subnet or IP must be specified. Comments-only content is not allowed.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1926"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1942"
     ]
   },
   {
@@ -349,7 +349,7 @@
     "call": "BitTorrent public trackers (sing-geosite, for a Block section)",
     "key": "BitTorrent public trackers (sing-geosite, for a Block section)",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2012"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2028"
     ]
   },
   {
@@ -815,7 +815,7 @@
     "call": "Core switch failed",
     "key": "Core switch failed",
     "places": [
-      "src/netshift/methods/shell/index.ts:328",
+      "src/netshift/methods/shell/index.ts:330",
       "src/netshift/methods/shell/pollSingBoxComponentAction.ts:93"
     ]
   },
@@ -830,7 +830,7 @@
     "call": "Could not duplicate the section: %s",
     "key": "Could not duplicate the section: %s",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2201"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2217"
     ]
   },
   {
@@ -852,14 +852,14 @@
     "call": "Custom domains",
     "key": "Custom domains",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1774"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1790"
     ]
   },
   {
     "call": "Custom subnets",
     "key": "Custom subnets",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1864"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1880"
     ]
   },
   {
@@ -1056,7 +1056,7 @@
     "call": "Disable section",
     "key": "Disable section",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2145"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2161"
     ]
   },
   {
@@ -1070,8 +1070,8 @@
     "call": "Disabled",
     "key": "Disabled",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1779",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1869"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1795",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1885"
     ]
   },
   {
@@ -1360,14 +1360,14 @@
     "call": "Duplicate",
     "key": "Duplicate",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2164"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2180"
     ]
   },
   {
     "call": "Duplicate this section",
     "key": "Duplicate this section",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2159"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2175"
     ]
   },
   {
@@ -1381,8 +1381,8 @@
     "call": "Dynamic List",
     "key": "Dynamic List",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1780",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1870"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1796",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1886"
     ]
   },
   {
@@ -1417,7 +1417,7 @@
     "call": "Enable DNS resolve to get real IP when routing",
     "key": "Enable DNS resolve to get real IP when routing",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2304"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2320"
     ]
   },
   {
@@ -1438,7 +1438,7 @@
     "call": "Enable Mixed Proxy",
     "key": "Enable Mixed Proxy",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2214"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2230"
     ]
   },
   {
@@ -1452,7 +1452,7 @@
     "call": "Enable the mixed proxy, allowing this section to route traffic through both HTTP and SOCKS proxies",
     "key": "Enable the mixed proxy, allowing this section to route traffic through both HTTP and SOCKS proxies",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2215"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2231"
     ]
   },
   {
@@ -1480,14 +1480,14 @@
     "call": "Enter a password",
     "key": "Enter a password",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2296"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2312"
     ]
   },
   {
     "call": "Enter a user name",
     "key": "Enter a user name",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2273"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2289"
     ]
   },
   {
@@ -1501,21 +1501,21 @@
     "call": "Enter domain names separated by commas, spaces, or newlines. You can add comments using //. Prefixes: full: (exact host), keyword: (part of the name), regex: (regular expression, no spaces or commas)",
     "key": "Enter domain names separated by commas, spaces, or newlines. You can add comments using //. Prefixes: full: (exact host), keyword: (part of the name), regex: (regular expression, no spaces or commas)",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1819"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1835"
     ]
   },
   {
     "call": "Enter domain names without protocols, e.g. example.com or sub.example.com. Prefixes: full: (exact host), keyword: (part of the name), regex: (regular expression)",
     "key": "Enter domain names without protocols, e.g. example.com or sub.example.com. Prefixes: full: (exact host), keyword: (part of the name), regex: (regular expression)",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1790"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1806"
     ]
   },
   {
     "call": "Enter subnets in CIDR notation (e.g. 103.21.244.0/22) or single IP addresses",
     "key": "Enter subnets in CIDR notation (e.g. 103.21.244.0/22) or single IP addresses",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1880"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1896"
     ]
   },
   {
@@ -1730,7 +1730,7 @@
     "call": "Failed to clear subscription cache",
     "key": "Failed to clear subscription cache",
     "places": [
-      "src/netshift/methods/shell/index.ts:488",
+      "src/netshift/methods/shell/index.ts:490",
       "src/netshift/tabs/diagnostic/initController.ts:355",
       "src/netshift/tabs/diagnostic/initController.ts:359"
     ]
@@ -1785,7 +1785,8 @@
     "key": "Failed to update subscription",
     "places": [
       "src/netshift/tabs/dashboard/initController.ts:310",
-      "src/netshift/tabs/dashboard/initController.ts:316"
+      "src/netshift/tabs/dashboard/initController.ts:316",
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:161"
     ]
   },
   {
@@ -1819,6 +1820,13 @@
       "src/netshift/methods/custom/buildSubscriptionOutboundGroup.ts:109",
       "src/netshift/methods/custom/getDashboardSections.ts:209",
       "src/netshift/tabs/diagnostic/checks/runSectionsCheck.ts:56"
+    ]
+  },
+  {
+    "call": "Feed %s",
+    "key": "Feed %s",
+    "places": [
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:174"
     ]
   },
   {
@@ -1904,7 +1912,7 @@
     "call": "Fully Routed IPs",
     "key": "Fully Routed IPs",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2089"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2105"
     ]
   },
   {
@@ -2705,7 +2713,7 @@
     "call": "Kept in the configuration file as it is typed.",
     "key": "Kept in the configuration file as it is typed.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2284"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2300"
     ]
   },
   {
@@ -2727,6 +2735,13 @@
     "key": "Last run",
     "places": [
       "src/helpers/autoUpdateStatus.ts:89"
+    ]
+  },
+  {
+    "call": "Last successful refresh: %s",
+    "key": "Last successful refresh: %s",
+    "places": [
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:166"
     ]
   },
   {
@@ -2776,7 +2791,7 @@
     "call": "List",
     "key": "List",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:330"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:347"
     ]
   },
   {
@@ -2811,14 +2826,14 @@
     "call": "Local Domain Lists",
     "key": "Local Domain Lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1948"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1964"
     ]
   },
   {
     "call": "Local Subnet Lists",
     "key": "Local Subnet Lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1972"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1988"
     ]
   },
   {
@@ -2862,14 +2877,14 @@
     "call": "Makes a copy of the section with all its settings under a new name. The copy is switched off and has no Mixed Proxy, so nothing changes until you review and enable it. The copy is saved at once; Save and apply puts it into effect.",
     "key": "Makes a copy of the section with all its settings under a new name. The copy is switched off and has no Mixed Proxy, so nothing changes until you review and enable it. The copy is saved at once; Save and apply puts it into effect.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2160"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2176"
     ]
   },
   {
     "call": "Match this section’s domain and subnet lists only for these client IPs or subnets",
     "key": "Match this section’s domain and subnet lists only for these client IPs or subnets",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2118"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2134"
     ]
   },
   {
@@ -2912,21 +2927,21 @@
     "call": "Mixed Proxy password",
     "key": "Mixed Proxy password",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2283"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2299"
     ]
   },
   {
     "call": "Mixed Proxy Port",
     "key": "Mixed Proxy Port",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2228"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2244"
     ]
   },
   {
     "call": "Mixed Proxy user name",
     "key": "Mixed Proxy user name",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2261"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2277"
     ]
   },
   {
@@ -3122,7 +3137,7 @@
     "call": "No spaces or colons in the user name",
     "key": "No spaces or colons in the user name",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2276"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2292"
     ]
   },
   {
@@ -3581,14 +3596,14 @@
     "call": "Refresh subscription",
     "key": "Refresh subscription",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:209"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:226"
     ]
   },
   {
     "call": "Regional options cannot be used together",
     "key": "Regional options cannot be used together",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1715"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1731"
     ]
   },
   {
@@ -3616,14 +3631,14 @@
     "call": "Remote Domain Lists",
     "key": "Remote Domain Lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1996"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2012"
     ]
   },
   {
     "call": "Remote Subnet Lists",
     "key": "Remote Subnet Lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2065"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2081"
     ]
   },
   {
@@ -3652,7 +3667,7 @@
     "call": "Require a login for the Mixed Proxy",
     "key": "Require a login for the Mixed Proxy",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2246"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2262"
     ]
   },
   {
@@ -3666,7 +3681,7 @@
     "call": "Resolve real IP for routing",
     "key": "Resolve real IP for routing",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2303"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2319"
     ]
   },
   {
@@ -3804,7 +3819,7 @@
     "call": "Russia inside restrictions",
     "key": "Russia inside restrictions",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1734"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1750"
     ]
   },
   {
@@ -4021,7 +4036,7 @@
     "call": "Self-update failed",
     "key": "Self-update failed",
     "places": [
-      "src/netshift/methods/shell/index.ts:563"
+      "src/netshift/methods/shell/index.ts:565"
     ]
   },
   {
@@ -4237,7 +4252,7 @@
     "call": "Sort by ping",
     "key": "Sort by ping",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:334"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:351"
     ]
   },
   {
@@ -4273,29 +4288,29 @@
     "call": "Specify local IP addresses or subnets whose traffic will always be routed through the configured route",
     "key": "Specify local IP addresses or subnets whose traffic will always be routed through the configured route",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2090"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2106"
     ]
   },
   {
     "call": "Specify remote URLs to download and use domain lists",
     "key": "Specify remote URLs to download and use domain lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1997"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2013"
     ]
   },
   {
     "call": "Specify remote URLs to download and use subnet lists",
     "key": "Specify remote URLs to download and use subnet lists",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2066"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2082"
     ]
   },
   {
     "call": "Specify the path to the list file located on the router filesystem",
     "key": "Specify the path to the list file located on the router filesystem",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1949",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1973"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1965",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1989"
     ]
   },
   {
@@ -4374,6 +4389,13 @@
     "key": "Subscription grouping",
     "places": [
       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:695"
+    ]
+  },
+  {
+    "call": "Subscription server unreachable",
+    "key": "Subscription server unreachable",
+    "places": [
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:159"
     ]
   },
   {
@@ -4499,7 +4521,7 @@
     "call": "Test latency",
     "key": "Test latency",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:341"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:358"
     ]
   },
   {
@@ -4522,8 +4544,8 @@
     "call": "Text List",
     "key": "Text List",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1781",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1871"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1797",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1887"
     ]
   },
   {
@@ -4704,7 +4726,7 @@
     "call": "The section is completely ignored (routing, lists, subscriptions), but its settings are kept. Clear the checkbox to enable it again",
     "key": "The section is completely ignored (routing, lists, subscriptions), but its settings are kept. Clear the checkbox to enable it again",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2146"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2162"
     ]
   },
   {
@@ -4854,7 +4876,7 @@
     "call": "Tiles",
     "key": "Tiles",
     "places": [
-      "src/netshift/tabs/dashboard/partials/renderSections.ts:330"
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:347"
     ]
   },
   {
@@ -5264,28 +5286,35 @@
     "call": "User Domains",
     "key": "User Domains",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1789"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1805"
     ]
   },
   {
     "call": "User Domains List",
     "key": "User Domains List",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1818"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1834"
     ]
   },
   {
     "call": "User Subnets",
     "key": "User Subnets",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1879"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1895"
     ]
   },
   {
     "call": "User Subnets List",
     "key": "User Subnets List",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1906"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1922"
+    ]
+  },
+  {
+    "call": "Using cached servers",
+    "key": "Using cached servers",
+    "places": [
+      "src/netshift/tabs/dashboard/partials/renderSections.ts:163"
     ]
   },
   {
@@ -5327,8 +5356,8 @@
     "call": "Validation errors:",
     "key": "Validation errors:",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1851",
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1938"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1867",
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1954"
     ]
   },
   {
@@ -5395,14 +5424,14 @@
     "call": "Warning: %s cannot be used together with %s. Previous selections have been removed.",
     "key": "Warning: %s cannot be used together with %s. Previous selections have been removed.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1717"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1733"
     ]
   },
   {
     "call": "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection.",
     "key": "Warning: Russia inside can only be used with %s. %s already in Russia inside and have been removed from selection.",
     "places": [
-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1736"
+      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1752"
     ]
   },
   {
