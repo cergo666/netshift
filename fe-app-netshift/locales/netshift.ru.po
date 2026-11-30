@@ -2350,3 +2350,9 @@ msgstr "Имя второй секции Proxy или VPN для загрузк�
 
 msgid "Enter a different section name"
 msgstr "Укажите имя другой секции"
+
+msgid "FakeIP for matching IPv4 subnets"
+msgstr "FakeIP для совпадений по IPv4-подсетям"
+
+msgid "Check IPv4 DNS answers against explicit subnet lists in Proxy and VPN sections. If an address matches, return a FakeIP. Requires sing-box 1.14 or newer."
+msgstr "Проверять IPv4-адреса из DNS-ответа по явно заданным спискам подсетей в секциях Proxy и VPN. При совпадении выдавать FakeIP. Требуется sing-box 1.14 или новее."

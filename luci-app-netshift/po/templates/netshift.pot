@@ -3317,3 +3317,9 @@ msgstr ""
 
 msgid "Enter a different section name"
 msgstr ""
+
+msgid "FakeIP for matching IPv4 subnets"
+msgstr ""
+
+msgid "Check IPv4 DNS answers against explicit subnet lists in Proxy and VPN sections. If an address matches, return a FakeIP. Requires sing-box 1.14 or newer."
+msgstr ""
