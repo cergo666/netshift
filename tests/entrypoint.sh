@@ -1355,6 +1355,7 @@ config_get() {
 config_get_bool() {
     eval "$1=\"\${4:-0}\""
     case "$3" in
+    dnat_bypass) eval "$1=\"${SCN_DNAT_BYPASS:-0}\"" ;;
     block_leaks) eval "$1=\"${SCN_BLOCKLEAKS:-1}\"" ;;
     block_doh) eval "$1=\"${SCN_BLOCKDOH:-0}\"" ;;
     exclude_ntp) eval "$1=\"${SCN_NTP:-0}\"" ;;
@@ -1363,6 +1364,7 @@ config_get_bool() {
     esac
     return 0
 }
+nft_dnat_pairs() { printf '%s\n' 'tcp 192.168.50.7 27016' 'udp 192.168.50.8 27016'; }
 dnsmasq_is_configured_for_netshift() { return 1; }
 uci_get() { [ "$3" = "netshift_dnsmasq_backup" ] && printf '1'; }
 
@@ -1463,6 +1465,19 @@ BLEOF
     _bl_line() { printf '%s\n' "$1" | grep -nE -- "$2" | head -n 1 | cut -d: -f1; }
 
     # ── option ON: the real start sequence ───────────────────────────
+    local td="bl_dnat_main_$$" gd="bl_dnat_guard_$$" dnat_guard
+    dnat_guard="$(SCN_TABLE="$td" SCN_GUARD="$gd" SCN_DNAT_BYPASS=1 \
+        SCN_GLOBALPROXY=main SCN_FULLROUTED=192.168.50.7 sh "$drv" 2>&1)"
+    nft delete table inet "$td" 2>/dev/null || true
+    nft delete table inet "$gd" 2>/dev/null || true
+    if printf '%s\n' "$dnat_guard" | grep -q '^apply-rc=0$' &&
+        printf '%s\n' "$dnat_guard" | grep -qF "tcp sport @$NFT_GUARD_DNAT_TCP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME" &&
+        printf '%s\n' "$dnat_guard" | grep -qF "udp sport @$NFT_GUARD_DNAT_UDP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME"; then
+        pass "blockleaks: DNAT bypass excludes fully routed sources even with global proxy"
+    else
+        fail "blockleaks: DNAT bypass must exclude fully routed sources with global proxy" "$dnat_guard"
+    fi
+
     local t1="bl_main_$$" g1="bl_guard_$$" out1 gdump fwd outc
     out1="$(SCN_TABLE="$t1" SCN_GUARD="$g1" SCN_BLOCKLEAKS=1 SCN_IPV6=0 SCN_LIFECYCLE=1 \
         SCN_GLOBALPROXY="" SCN_FULLROUTED="192.168.50.7" sh "$drv" 2>&1)"
@@ -6128,10 +6143,15 @@ echolog() { :; }
 nolog() { :; }
 # Hermetic no-op stub for the redownload+restart path (verbatim reuse is what
 # the production worker does; here we only assert the worker CALLS it).
-subscription_update_unlocked() { SUB_UPDATE_CALLS=$((SUB_UPDATE_CALLS + 1)); return "$SUB_UPDATE_RC"; }
+subscription_update_unlocked() {
+    SUB_UPDATE_CALLS=$((SUB_UPDATE_CALLS + 1))
+    [ "${SUB_UPDATE_PARTIAL:-0}" = 1 ] && SUBSCRIPTION_CLEAR_FAILED_FEEDS=1
+    return "$SUB_UPDATE_RC"
+}
 # The worker holds the subscription update lock around the wipe + redownload;
 # the real lock helpers run against a scratch lock directory.
 SUBSCRIPTION_UPDATE_LOCK_DIR="/tmp/netshift-cc-lock-$$"
+NETSHIFT_STATE_DIR="/tmp/netshift-cc-state-$$"
 SUBSCRIPTION_UPDATE_LOCK_WAIT=1
 SUBSCRIPTION_UPDATE_BUSY=4
 SUBSCRIPTION_UPDATE_LOCK_FAILED=5
@@ -6165,6 +6185,10 @@ config_get() {
 
 # Extract the worker VERBATIM from the shipped bin (column-0 opener → column-0 '}').
 eval "$(awk '/^subscription_clear_cache_and_redownload\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
+eval "$(awk '/^restore_subscription_clear_backup\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
+eval "$(awk '/^subscription_update_lock_process_start\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
+eval "$(awk '/^recover_interrupted_subscription_clear\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
+eval "$(awk '/^ensure_subscription_cache_dir\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
 eval "$(awk '/^foreach_active_section\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
 eval "$(awk '/^_active_section_dispatch\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
 eval "$(awk '/^subscription_update_lock_owner_alive\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
@@ -6278,6 +6302,68 @@ if printf '%s' "$cc4_json" | jq -e '.success == false and (.message | length > 0
     echo 'cc-case4-redownload-fail-surfaced:OK'
 else
     echo "cc-case4-redownload-fail-surfaced(got '$cc4_json'):FAIL"
+fi
+if [ "$(ls -1 "$SUBSCRIPTION_CACHE_FOLDER" | wc -l)" -eq 4 ]; then
+    echo 'cc-case4-cache-restored:OK'
+else
+    echo 'cc-case4-cache-restored:FAIL'
+fi
+
+SUB_UPDATE_PARTIAL=1
+cc4b_json="$(subscription_clear_cache_and_redownload)"
+SUB_UPDATE_PARTIAL=0
+if printf '%s' "$cc4b_json" | jq -e '.success == false' >/dev/null 2>&1 &&
+    [ "$(ls -1 "$SUBSCRIPTION_CACHE_FOLDER" | wc -l)" -eq 4 ]; then
+    echo 'cc-case4-partial-failure-restored:OK'
+else
+    echo 'cc-case4-partial-failure-restored:FAIL'
+fi
+
+# Simulate a full/unwritable flash at backup creation. The operation must fail
+# before moving or deleting any cache entry and must release its lock.
+mktemp() { return 1; }
+cc_space_json="$(subscription_clear_cache_and_redownload)"
+unset -f mktemp
+if printf '%s' "$cc_space_json" | jq -e '.success == false' >/dev/null 2>&1 &&
+    [ "$(ls -1 "$SUBSCRIPTION_CACHE_FOLDER" | wc -l)" -eq 4 ]; then
+    echo 'cc-case4-no-space-keeps-cache:OK'
+else
+    echo 'cc-case4-no-space-keeps-cache:FAIL'
+fi
+
+mkdir -p "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted"
+mv "$SUBSCRIPTION_CACHE_FOLDER"/*.json "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted/"
+subscription_update_lock_acquire nowait
+if ! recover_interrupted_subscription_clear && [ -f "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted/sec1.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.json" ]; then
+    echo 'cc-case4-live-lock-prevents-recovery:OK'
+else
+    echo 'cc-case4-live-lock-prevents-recovery:FAIL'
+fi
+if ! ensure_subscription_cache_dir; then
+    echo 'cc-case4-cache-reader-does-not-see-empty-cache:OK'
+else
+    echo 'cc-case4-cache-reader-does-not-see-empty-cache:FAIL'
+fi
+subscription_update_lock_release
+if recover_interrupted_subscription_clear && [ "$(ls -1 "$SUBSCRIPTION_CACHE_FOLDER" | wc -l)" -eq 4 ]; then
+    echo 'cc-case4-interrupted-clear-restored:OK'
+else
+    echo 'cc-case4-interrupted-clear-restored:FAIL'
+fi
+
+mkdir -p "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted"
+for suffix in json url; do
+    name="sec1.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.$suffix"
+    printf 'OLD' > "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted/$name"
+    printf 'NEW' > "$SUBSCRIPTION_CACHE_FOLDER/$name"
+done
+if ensure_subscription_cache_dir &&
+    [ ! -d "$SUBSCRIPTION_CACHE_FOLDER/.clear.interrupted" ] &&
+    [ "$(cat "$SUBSCRIPTION_CACHE_FOLDER"/sec1.*.json)" = NEW ] &&
+    [ "$(cat "$SUBSCRIPTION_CACHE_FOLDER"/sec1.*.url)" = NEW ]; then
+    echo 'cc-case4-interrupted-clear-keeps-new-content:OK'
+else
+    echo 'cc-case4-interrupted-clear-keeps-new-content:FAIL'
 fi
 
 # ── CASE 5: guarded delete — empty constant can NEVER `rm -f /*` ─────
@@ -6706,7 +6792,7 @@ for fn in sing_box_get_unique_outbound_tag sing_box_build_subscription_feed_grou
           subscription_url_cache_matches subscription_cache_is_usable \
           prepare_subscription_cache_for_startup reap_orphan_subscription_cache_files \
           wait_for_subscription_connectivity download_subscription_into_cache \
-          ensure_subscription_cache_dir get_subscription_user_agent_cache_path \
+          ensure_subscription_cache_dir recover_interrupted_subscription_clear restore_subscription_clear_backup get_subscription_user_agent_cache_path \
           get_subscription_rejected_cache_path; do
     eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
 done
@@ -7552,6 +7638,22 @@ STUBEOF
         pass "failed worker recorded (success:false, exit_code:3, message surfaced)"
     else
         fail "failed worker status wrong" "$fail_status"
+    fi
+
+    fail_json="$(JOBSTUB_DIR="$jdir" STUB_RC=0 STUB_JSON='{"success":false,"message":"reported failure"}' \
+        "$stub" component_action_async sing_box install_extended)"
+    fail_id="$(echo "$fail_json" | jq -r '.job_id')"
+    waited=0
+    while [ "$waited" -lt 15 ]; do
+        jq -e '.running == false' "$jdir/$fail_id.json" > /dev/null 2>&1 && break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    fail_status="$(JOBSTUB_DIR="$jdir" "$stub" component_action_status "$fail_id")"
+    if echo "$fail_status" | jq -e '.success == false and .exit_code == 0 and .message == "reported failure"' > /dev/null 2>&1; then
+        pass "worker explicit false survives zero exit status"
+    else
+        fail "worker explicit false lost" "$fail_status"
     fi
 
     # ── 2c. worker stdout polluted with log lines: last JSON object wins ─────
@@ -9487,6 +9589,7 @@ WORK="/tmp/netshift-subcron-work-$$"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 CRONTAB_FILE="$WORK/crontab"
+CRONTAB_WRITES=0
 : > "$CRONTAB_FILE"
 
 # The log is a file: the shipped code is expected to SAY that it fell back to
@@ -9509,6 +9612,7 @@ crontab() {
         return 0
         ;;
     -)
+        CRONTAB_WRITES=$((CRONTAB_WRITES + 1))
         cat > "$CRONTAB_FILE.new" || return 1
         mv "$CRONTAB_FILE.new" "$CRONTAB_FILE"
         ;;
@@ -9526,7 +9630,7 @@ for fn in is_valid_subscription_update_time \
           sync_subscription_cron_jobs \
           remove_cron_job \
           foreach_active_section _active_section_dispatch section_is_disabled \
-          subscription_update subscription_update_unlocked \
+          subscription_update subscription_update_unlocked recover_interrupted_subscription_clear restore_subscription_clear_backup \
           subscription_update_lock_process_start subscription_update_lock_take_over           subscription_update_lock_owner_alive subscription_update_lock_acquire \
           subscription_update_lock_release subscription_update_worker_result \
           get_subscription_feed_display_name \
@@ -9575,6 +9679,100 @@ if get_subscription_cron_line_for_interval '' > /dev/null 2>&1; then
 else
     echo 'subcron:schedule-empty-rejected:OK'
 fi
+
+# Jitter changes only the minute for hourly schedules. Shifting into the next
+# hour must not add an hour field to an */N cron expression.
+(
+    check_jitter_percent() { printf '25'; }
+    jitter_offset() { printf '15'; }
+    jitter_device_salt() { printf 'router-test'; }
+    for spec in "1h|32 * * * *" "3h|22 */3 * * *" "6h|39 */6 * * *" "12h|55 */12 * * *"; do
+        iv="${spec%%|*}"
+        want="${spec#*|} /usr/bin/netshift subscription_update $iv"
+        got="$(get_subscription_cron_line_for_interval "$iv")"
+        if [ "$got" = "$want" ]; then
+            echo "subcron:jitter-preserves-$iv-recurrence:OK"
+        else
+            echo "subcron:jitter-preserves-$iv-recurrence:FAIL [got '$got']"
+        fi
+    done
+    if [ "$(jitter_shift_clock 59 23 15)" = "14 0" ] &&
+        [ "$(jitter_shift_clock 0 0 -15)" = "45 23" ]; then
+        echo 'subcron:jitter-midnight-wrap:OK'
+    else
+        echo 'subcron:jitter-midnight-wrap:FAIL'
+    fi
+    SUBSCRIPTION_UPDATE_INTERVALS='1d@23:59'
+    printf '%s\n' '14 0 * * * /usr/bin/netshift subscription_update 1h' > "$CRONTAB_FILE"
+    : > "$LOG_FILE"
+    warn_daily_subscription_time_collisions
+    if grep -q 'daily subscription update at 23:59 runs at the same time' "$LOG_FILE"; then
+        echo 'subcron:jitter-midnight-collision-uses-shifted-time:OK'
+    else
+        echo 'subcron:jitter-midnight-collision-uses-shifted-time:FAIL'
+    fi
+
+    # With no machine-id or static LAN MAC, the generated identity is saved
+    # and remains stable for later config builds/reboots.
+    eval "$(awk '/^jitter_device_salt\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$BIN")"
+    NETSHIFT_MACHINE_ID_FILE="$WORK/no-machine-id"
+    NETSHIFT_JITTER_ID_FILE="$WORK/jitter-id"
+    export NETSHIFT_MACHINE_ID_FILE NETSHIFT_JITTER_ID_FILE
+    uci() { return 1; }
+    first_identity="$(jitter_device_salt)"
+    second_identity="$(jitter_device_salt)"
+    if [ -n "$first_identity" ] && [ "$first_identity" = "$second_identity" ]; then
+        echo 'subcron:jitter-identity-persists-without-machine-id:OK'
+    else
+        echo "subcron:jitter-identity-persists-without-machine-id:FAIL [$first_identity / $second_identity]"
+    fi
+
+    # A missing digest must not pass an empty 0x value to ash arithmetic.
+    eval "$(awk '/^jitter_offset\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$LIB/helpers.sh")"
+    mkdir -p "$WORK/no-md5"
+    printf '#!/bin/sh\nexit 127\n' > "$WORK/no-md5/md5sum"
+    chmod +x "$WORK/no-md5/md5sum"
+    PATH="$WORK/no-md5:$PATH"
+    export PATH
+    hash -r 2> /dev/null || :
+    missing_md5_offset="$(jitter_offset 60 salt 25)"
+    if [ "$missing_md5_offset" = "0" ]; then
+        echo 'subcron:jitter-missing-md5sum-safe:OK'
+    else
+        echo "subcron:jitter-missing-md5sum-safe:FAIL [got '$missing_md5_offset']"
+    fi
+)
+
+# Exercise the real offset, with all recurring jobs enabled on the same router.
+(
+    eval "$(awk '/^jitter_offset\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$LIB/helpers.sh")"
+    check_jitter_percent() { printf '%s' "$jitter_percent"; }
+    jitter_device_salt() { printf '%s' "$router"; }
+    collision=0
+    for jitter_percent in 15 25 40; do
+        for router in $(seq 1 100); do
+            fired=" 13 "
+            for iv in 30m 1h 3h 6h 12h; do
+                line="$(get_subscription_cron_line_for_interval "$iv")"
+                minutes="${line%% *}"
+                case "$minutes" in
+                    '*/30') minutes='0,30' ;;
+                esac
+                for minute in $(printf '%s' "$minutes" | tr ',' ' '); do
+                    case "$fired" in
+                        *" $minute "*) collision=1 ;;
+                    esac
+                    fired="$fired$minute "
+                done
+            done
+        done
+    done
+    if [ "$collision" -eq 0 ] && cron_field_matches '58,28' 28 && ! cron_field_matches '58,28' 13; then
+        echo 'subcron:jitter-no-recurring-collisions:OK'
+    else
+        echo 'subcron:jitter-no-recurring-collisions:FAIL'
+    fi
+)
 
 # ── The jobs never share a minute ─────────────────────────────────
 # Two jobs firing in the same minute would run two subscription_update processes
@@ -9772,12 +9970,18 @@ fi
 
 # ── Re-running adds nothing (the jobs are rebuilt, not appended) ──
 sync "$WORK/same_interval"
+writes_before="$CRONTAB_WRITES"
 sync "$WORK/same_interval" keep
 sync "$WORK/same_interval" keep
 if [ "$(job_count)" = "1" ]; then
     echo 'subcron:idempotent:OK'
 else
     echo "subcron:idempotent:FAIL [$(job_count)]"
+fi
+if [ "$CRONTAB_WRITES" -eq "$writes_before" ]; then
+    echo 'subcron:unchanged-crontab-not-rewritten:OK'
+else
+    echo 'subcron:unchanged-crontab-not-rewritten:FAIL'
 fi
 
 # ── A section without a usable interval must never lose its job ──
@@ -14818,6 +15022,8 @@ fi
 # ── subscription_update applies a changed feed without a restart ──────
 eval "$(extract subscription_update)"
 eval "$(extract subscription_update_unlocked)"
+eval "$(extract recover_interrupted_subscription_clear)"
+eval "$(extract restore_subscription_clear_backup)"
 eval "$(extract subscription_update_lock_owner_alive)"
 eval "$(extract subscription_update_lock_acquire)"
 eval "$(extract subscription_update_lock_release)"
@@ -19465,6 +19671,23 @@ test_lan_devices() {
             esac
         }
 
+        config_get() {
+            [ "$2.$3" = settings.source_network_interfaces ] || return 1
+            export "$1=br-lan br-guest br-missing"
+        }
+        ip() {
+            [ "$1 $2 $3 $4 $6 $7" = '-4 addr show dev scope global' ] || return 1
+            case "$5" in
+                br-lan) printf '    inet 192.168.1.1/24 scope global br-lan\n' ;;
+                br-guest) printf '    inet 192.168.10.1/24 scope global br-guest\n' ;;
+                *) return 1 ;;
+            esac
+        }
+        echo "guest=$(get_lan_info | jq -c .subnets)"
+        ip_in_lan 192.168.10.50 && echo 'guest-host=accepted'
+        ip_in_lan 5.23.104.2 || echo 'wan-host=excluded'
+        ip() { return 1; }
+
         echo "names=$(lan_network_names)"
         echo "subnets=$(lan_subnets | tr '\n' ' ')"
         for spec in "192.168.1.77:192.168.1.0/24" "192.168.2.1:192.168.1.0/24" "10.8.200.9:10.8.0.0/16" "0.0.0.0:0.0.0.0/0" "5.23.104.2:192.168.1.0/24"; do
@@ -19502,6 +19725,9 @@ test_lan_devices() {
 
     _lv() { expect_line "$out" "$1" "$2"; }
 
+    _lv "a selected guest interface outside the LAN zone is listed" 'guest=["10.8.0.0/16","192.168.1.0/24","192.168.10.0/24"]'
+    _lv "a selected guest address can be used for a lease" 'guest-host=accepted'
+    _lv "a WAN neighbor outside the selected interfaces stays excluded" 'wan-host=excluded'
     _lv "the lan zone gives the network" "names= lan"
     _lv "subnets are reported as network addresses" "subnets=10.8.0.0/16 192.168.1.0/24 "
     _lv "address inside a /24" "in[192.168.1.77,192.168.1.0/24]=yes"
@@ -22330,7 +22556,6 @@ test_collected_lists() {
         done
         . /usr/lib/netshift/constants.sh
         . /usr/lib/netshift/logging.sh
-        . /usr/lib/netshift/helpers.sh
         . /usr/lib/netshift/sing_box_config_facade.sh
         . "$lib/feedlist.sh"
         CL_LOG="$work/log"; : > "$CL_LOG"
@@ -22381,7 +22606,8 @@ LIST
 
         # lists of feeds
         feeds() { fetch_feed_list "$1" | jq -c "$2"; }
-        updates_http_get() { cat "$FEED_BODY"; }
+        updates_components_proxy_address() { :; }
+        updates_http_get_once() { cat "$FEED_BODY"; }
         printf '%s\n' '# the sources' 'https://raw.githubusercontent.com/a/b/main/one.txt' '  https://github.com/c/d/raw/main/two.txt  ' 'not a url' 'https://raw.githubusercontent.com/a/b/main/one.txt' 'ftp://x/y' > "$work/list.txt"
         FEED_BODY="$work/list.txt"
         echo "txt=$(feeds https://example.com/urls.txt '[.ok, .urls]')"
@@ -22394,12 +22620,18 @@ LIST
         printf 'vless://only-links@example.com:443#x\n' > "$work/links.txt"
         FEED_BODY="$work/links.txt"
         echo "no-feeds=$(feeds https://example.com/l.txt '[.ok, .error]')"
-        updates_http_get() { return 1; }
+        updates_http_get_once() { return 1; }
         echo "download-fails=$(feeds https://example.com/l.txt '[.ok, .error]')"
         echo "bad-address=$(feeds 'ftp://example.com/l.txt' '[.ok, .error]')"
         i=0; : > "$work/big.txt"; while [ "$i" -lt 250 ]; do echo "https://example.com/f$i" >> "$work/big.txt"; i=$((i + 1)); done
-        updates_http_get() { cat "$work/big.txt"; }
+        updates_http_get_once() { cat "$work/big.txt"; }
         echo "capped=$(feeds https://example.com/big.txt '.urls | length')"
+        printf '%s\n' 'HTTPS://a.example.com/x' 'https://b.example.com/y' > "$work/upper.txt"
+        FEED_BODY="$work/upper.txt"
+        updates_http_get_once() { cat "$FEED_BODY"; }
+        echo "upper=$(feeds https://example.com/upper.txt '.urls')"
+        FEED_LIST_MAX_BYTES=16
+        echo "oversized=$(feeds https://example.com/upper.txt '[.ok, .error]')"
     )"
 
     _cl() { expect_line "$out" "$1" "$2"; }
@@ -22418,6 +22650,8 @@ LIST
     _cl "a failed download is an error" 'download-fails=[false,"the list could not be downloaded"]'
     _cl "an address that is not http(s) is refused" 'bad-address=[false,"the address of the list must start with http:// or https://"]'
     _cl "at most 200 feeds are taken" "capped=200"
+    _cl "uppercase URL schemes are kept" 'upper=["HTTPS://a.example.com/x","https://b.example.com/y"]'
+    _cl "oversized lists are refused" 'oversized=[false,"the list could not be downloaded"]'
     rm -rf "$work" /etc/config/netshift
 }
 
@@ -22542,6 +22776,51 @@ CEOF
     _id "curl runs with a connect timeout and a total time limit" "curl-has-timeouts=1"
     _id "both fail: every attempt tries both, then the download is given up, nothing is left behind" "both-fail-rc=1 wget=3 curl=3 leftover=0"
     _id "no curl on the router: wget alone, retried" "no-curl-rc=1 wget=3 curl=0"
+    rm -rf "$work"
+}
+
+test_install_required_packages() {
+    header "Installer: require both release packages and stop on installation failure"
+    local installer="${NETSHIFT_SRC}/../install.sh" work out scenario rc
+    work="$(mktemp -d)" || return 1
+    for scenario in missing-backend missing-luci failed-backend failed-luci success; do
+        mkdir -p "$work/$scenario"
+        if out="$(
+            eval "$(awk '/^find_release_package\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$installer")"
+            eval "$(awk '/^main\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$installer" | sed 's@^[[:space:]]*/usr/sbin/ntpd .*@    :@')"
+            DOWNLOAD_DIR="$work/$scenario"
+            PKG_IS_APK=1
+            RELEASES_LATEST_REDIRECT=https://example.invalid/releases/latest
+            RELEASES_DOWNLOAD_BASE=https://example.invalid/releases/download
+            check_system() { :; }; sing_box() { :; }; select_sing_box_core() { :; }
+            pkg_list_update() { :; }; apply_sing_box_core() { :; }; sleep() { :; }
+            curl() { printf '%s' https://example.invalid/releases/tag/0.9.12.9; }
+            msg() { :; }
+            download_release_asset() {
+                case "$scenario:$2" in
+                    missing-backend:netshift-*|missing-luci:luci-app-netshift-*) return 1 ;;
+                    *:luci-i18n-netshift-*) return 1 ;;
+                esac
+                printf package > "$DOWNLOAD_DIR/$2"
+            }
+            pkg_install() {
+                echo "install:$(basename "$1")"
+                case "$scenario:$(basename "$1")" in
+                    failed-backend:netshift-*|failed-luci:luci-app-netshift-*) return 1 ;;
+                esac
+                return 0
+            }
+            main
+        )"; then rc=0; else rc=$?; fi
+        case "$scenario" in
+            missing-backend|missing-luci)
+                if [ "$rc" -ne 0 ] && ! printf '%s\n' "$out" | grep -q '^install:'; then pass "$scenario prevents installation"; else fail "$scenario rc=$rc output=$out"; fi ;;
+            failed-backend|failed-luci)
+                if [ "$rc" -ne 0 ]; then pass "$scenario reports failure"; else fail "$scenario returned success"; fi ;;
+            success)
+                if [ "$rc" -eq 0 ]; then pass "both required packages installed"; else fail "success rc=$rc output=$out"; fi ;;
+        esac
+    done
     rm -rf "$work"
 }
 
@@ -25320,7 +25599,7 @@ FJ
 }
 
 test_fakeip_rule_lists() {
-    header "FakeIP DNS rule: service domains apart from the rule-sets (sing-box 1.14 semantics)"
+    header "FakeIP DNS rules: service domains apart from the rule-sets (sing-box 1.14 semantics)"
 
     local lib="${NETSHIFT_LIB_DIR}"
     local bin="${NETSHIFT_SRC}/usr/bin/netshift"
@@ -25336,142 +25615,136 @@ test_fakeip_rule_lists() {
     mkdir -p /usr/lib/netshift
     ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
     ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+    ln -sf "$lib/sing_box_config_manager.sh" /usr/lib/netshift/sing_box_config_manager.sh
+    ln -sf "$lib/sing_box_config_facade.sh" /usr/lib/netshift/sing_box_config_facade.sh
+    ln -sf "$lib/constants.sh" /usr/lib/netshift/constants.sh
 
-    local out
-    out="$(
-        . "$lib/constants.sh"
-        . "$lib/sing_box_config_manager.sh"
-        eval "$(awk '$0 ~ "^prune_fakeip_dns_rule_without_lists\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
-        mk() { sing_box_cm_add_dns_route_rule '{"dns":{"rules":[]}}' "$SB_FAKEIP_DNS_SERVER_TAG" "$SB_FAKEIP_DNS_RULE_TAG"; }
-        tags() { printf '%s' "$config" | jq -c --arg k "$SERVICE_TAG" '[.dns.rules[] | .[$k]]'; }
+    local drv="/tmp/netshift-fakeiplists-$$.sh"
+    cat > "$drv" << 'FLEOF'
+. "NETSHIFT_LIB/constants.sh"
+. "NETSHIFT_LIB/helpers.sh"
+. "NETSHIFT_LIB/sing_box_config_manager.sh"
+. "NETSHIFT_LIB/sing_box_config_facade.sh"
 
-        config=$(mk)
-        config=$(sing_box_cm_add_dns_route_rule "$config" "$SB_FAKEIP_DNS_SERVER_TAG" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG")
-        config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "domain" '["a.example"]')
-        prune_fakeip_dns_rule_without_lists
-        echo "nolist:$(tags)"
+log() { :; }
 
-        config=$(sing_box_cm_patch_dns_route_rule "$(mk)" "$SB_FAKEIP_DNS_RULE_TAG" "rule_set" "discord")
-        config=$(sing_box_cm_add_dns_route_rule "$config" "$SB_FAKEIP_DNS_SERVER_TAG" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG")
-        config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "domain" '["a.example"]')
-        prune_fakeip_dns_rule_without_lists
-        echo "list:$(tags)"
-        echo "listrule-no-domain:$(printf '%s' "$config" | jq -c --arg k "$SERVICE_TAG" --arg t "$SB_FAKEIP_DNS_RULE_TAG" '[.dns.rules[] | select(.[$k] == $t) | has("domain")] | first')"
-    )"
+# REAL functions, extracted verbatim from the shipped CLI: the DNS builder, the helper that
+# adds a list to the rule of the section and the prune that runs at the end of the route build.
+for fn in sing_box_configure_dns netshift_ipv6_enabled patch_section_dns_rule_set \
+    prune_fakeip_dns_rule_without_lists sing_box_configure_route \
+    configure_common_reject_route_rule configure_common_direct_route_rule; do
+    eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH")"
+done
 
-    ok_eq() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3 (got: $1)"; fi; }
-    ok_eq "$(echo "$out" | sed -n 's/^nolist://p')" '["fakeip-service-dns-rule-tag"]' "fakeip-rule-without-lists-dropped-service-rule-kept"
-    ok_eq "$(echo "$out" | sed -n 's/^list://p')" '["fakeip-dns-rule-tag","fakeip-service-dns-rule-tag"]' "fakeip-rule-with-list-kept"
-    ok_eq "$(echo "$out" | sed -n 's/^listrule-no-domain://p')" 'false' "list-rule-carries-no-domain"
-    if grep -n 'patch_dns_route_rule "$config" "$SB_FAKEIP_DNS_RULE_TAG" "domain"' "$bin" > /dev/null; then
-        fail "the domains of the services are patched into the rule of the lists again"
-    else
-        pass "service-domains-not-in-list-rule"
-    fi
+# Only the UCI layer and the pieces that need a live router are stubbed.
+config_get() {
+    local _var="$1" _opt="$3" _def="${4-}"
+    case "$_opt" in
+        dns_type) _def=udp ;;
+        dns_server) _def=1.1.1.1 ;;
+        bootstrap_dns_server) _def=77.88.8.8 ;;
+    esac
+    eval "$_var=\"\$_def\""
 }
+config_get_bool() { eval "$1=\"\${4-0}\""; }
+config_foreach() { :; }
+config_list_foreach() { :; }
+netshift_config_list_foreach() { :; }
+dns_routes_init() { :; }
+dns_server_detour_tag() { :; }
+sing_box_configure_dns_pool() { :; }
+get_global_proxy_section() { :; }
+get_sections_by_connection_type() { :; }
+get_first_outbound_section() { :; }
+get_outbound_tag_by_section() { printf '%s-out' "$1"; }
+subscription_outbound_is_unavailable() { return 1; }
+foreach_active_section() { :; }
+tproxy_route_inbounds() { printf 'tproxy-in'; }
+disable_quic_mode() { printf 'off'; }
+sing_box_configure_port_rules() { :; }
+gen_id() { printf 'id'; }
+prune_dns_section_rules_without_domains() { :; }
+prune_ipv6_real_dns_rules_without_domains() { :; }
+prune_section_resolve_rules_without_domains() { :; }
+rule_references_ruleset() { return 1; }
 
-test_xray_flat_outbound() {
-    header "Xray JSON with flat outbound settings (Xray 26: address, port and id in settings)"
+FAKE="$SB_FAKEIP_DNS_RULE_TAG"
+SERV="$SB_FAKEIP_SERVICE_DNS_RULE_TAG"
 
-    local lib="${NETSHIFT_LIB_DIR}"
-    if ! command -v jq > /dev/null 2>&1; then
-        skip "jq not available"
-        return
-    fi
-    mkdir -p /usr/lib/netshift
-    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
-    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+# the DNS part of a config the way sing_box_init_config builds it: DNS first, a list per section after,
+# then the real route builder, which is what calls the prune
+build() {
+    config='{"log":{},"dns":{},"ntp":{},"certificate":{},"endpoints":[],"inbounds":[],"outbounds":[],"route":{},"services":[],"experimental":{}}'
+    sing_box_configure_dns
+    local list
+    for list in "$@"; do patch_section_dns_rule_set "$list"; done
+    sing_box_configure_route
+}
+# the FakeIP rules left, in order, by their markers
+tags() { printf '%s' "$config" | jq -c --arg k "$SERVICE_TAG" '[.dns.rules[] | .[$k] // empty | select(startswith("fakeip-"))]'; }
+rule() { printf '%s' "$config" | jq -c --arg k "$SERVICE_TAG" --arg t "$1" "[.dns.rules[] | select(.[\$k] == \$t)] | first | $2"; }
+check() { if [ "$2" = "$3" ]; then echo "$1:OK"; else echo "$1:FAIL [got $2, want $3]"; fi; }
 
-    local src="/tmp/netshift-xrayflat-$$.json" out
-    # Synthetic placeholder values only.
-    cat > "$src" << 'XRAYJSON'
-[
-  {"remarks": "Flat", "outbounds": [
-    {"protocol": "vless", "tag": "flat-1",
-     "settings": {"address": "203.0.113.10", "port": 8443, "id": "11111111-1111-1111-1111-111111111111",
-                  "encryption": "none", "flow": "xtls-rprx-vision", "level": 8},
-     "streamSettings": {"network": "tcp", "security": "reality",
-       "realitySettings": {"serverName": "front.example.com", "publicKey": "PUBKEY", "shortId": "abcd", "fingerprint": "firefox"}}},
-    {"protocol": "trojan", "tag": "flat-2",
-     "settings": {"address": "203.0.113.11", "port": 443, "password": "secret"},
-     "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "t.example.com"}}},
-    {"protocol": "freedom", "tag": "direct"}
-  ]},
-  {"remarks": "Legacy", "outbounds": [
-    {"protocol": "vless", "tag": "legacy-1",
-     "settings": {"vnext": [{"address": "203.0.113.12", "port": 443,
-                  "users": [{"id": "22222222-2222-2222-2222-222222222222", "encryption": "none"}]}]},
-     "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "l.example.com"}}}
-  ]}
-]
-XRAYJSON
-    out="$(
-        . "$lib/constants.sh"
-        . "$lib/helpers.sh"
-        xray_json_to_uri_lines "$src" 2> /dev/null
-    )"
-    rm -f "$src"
+# (a) no list at all: the rule of the lists is gone, the one of the service domains stays
+build
+check 'fakeip-nolist-tags' "$(tags)" "[\"$SERV\"]"
+check 'fakeip-nolist-service-domains' "$(rule "$SERV" '.domain | sort')" "$(printf '["%s","%s"]' "$CHECK_PROXY_IP_DOMAIN" "$FAKEIP_TEST_DOMAIN" | jq -cS 'sort')"
+check 'fakeip-nolist-no-open-rule' "$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "route" and .server == "'"$SB_FAKEIP_DNS_SERVER_TAG"'" and (.domain == null and .rule_set == null))] | length')" 0
 
-    if printf '%s\n' "$out" | grep -q '^vless://11111111-1111-1111-1111-111111111111@203.0.113.10:8443?.*flow=xtls-rprx-vision'; then
-        pass "flat-vless-reality-with-flow"
-    else
-        fail "flat vless outbound not converted (got: $out)"
-    fi
-    if printf '%s\n' "$out" | grep -q '^trojan://secret@203.0.113.11:443?'; then
-        pass "flat-trojan"
-    else
-        fail "flat trojan outbound not converted (got: $out)"
-    fi
-    if printf '%s\n' "$out" | grep -q '^vless://22222222-2222-2222-2222-222222222222@203.0.113.12:443?'; then
-        pass "legacy-vnext-still-converted"
-    else
-        fail "vnext outbound no longer converted (got: $out)"
-    fi
-    if [ "$(printf '%s\n' "$out" | grep -c .)" = "3" ]; then
-        pass "no-extra-or-missing-nodes"
-    else
-        fail "expected 3 nodes (got: $out)"
-    fi
+# (b) one list
+build yt-domains
+check 'fakeip-list-tags' "$(tags)" "[\"$FAKE\",\"$SERV\"]"
+check 'fakeip-list-rule-set' "$(rule "$FAKE" '.rule_set')" '"yt-domains"'
+check 'fakeip-list-rule-without-domain' "$(rule "$FAKE" 'has("domain")')" false
+check 'fakeip-list-service-domains-kept' "$(rule "$SERV" 'has("domain")')" true
 
-    # Whatever address reaches the fetchers (an INCY link, a hand-edited config), only http(s) is fetched
-    local guard
-    guard="$(
-        . "$lib/constants.sh"
-        . "$lib/helpers.sh"
-        log() { :; }
-        printf 'is:'
-        for u in http://a.example/x https://a.example/x HTTPS://A.example/x file:///etc/passwd ftp://a.example/x '--post-file=/etc/shadow' ''; do
-            subscription_url_is_http "$u" && printf 'y' || printf 'n'
-        done
-        printf '\n'
-        rm -f /tmp/netshift-guard-$$ /tmp/netshift-wget-$$
-        # A stub that succeeds and records its arguments. The real wget also refuses
-        # file://, so a green result against it would not prove the guard ran.
-        wget() {
-            printf '%s\n' "$*" >> /tmp/netshift-wget-$$
-            local prev="" arg out=""
-            for arg in "$@"; do
-                if [ "$prev" = "-O" ]; then
-                    out="$arg"
-                fi
-                prev="$arg"
-            done
-            [ -n "$out" ] && printf 'x' > "$out"
-            return 0
-        }
-        download_subscription "file:///etc/hostname" /tmp/netshift-guard-$$ "" 1 0 1 "" 0 && printf 'dl:fetched\n' || printf 'dl:refused\n'
-        [ -e /tmp/netshift-guard-$$ ] && printf 'file:written\n' || printf 'file:none\n'
-        check_subscription_connectivity "ftp://a.example/x" "" 1 0 1 && printf 'conn:ok\n' || printf 'conn:refused\n'
-        rm -f /tmp/netshift-guard-$$ /tmp/netshift-wget-$$
-    )"
-    if [ "$guard" = "is:yyynnnn
-dl:refused
-file:none
-conn:refused" ]; then
-        pass "only-http-subscription-addresses-are-fetched"
+# (c) a community list of several rules (discord): its rule-set stands alone, so nothing else in
+# the rule has to match together with it
+build discord
+check 'fakeip-multirule-list-rule' "$(rule "$FAKE" '[.rule_set, has("domain")]')" '["discord",false]'
+check 'fakeip-multirule-list-before-service' "$(tags)" "[\"$FAKE\",\"$SERV\"]"
+
+# (d) several lists
+build yt-domains vpn-domains
+check 'fakeip-mixed-rule-sets' "$(rule "$FAKE" '.rule_set')" '["yt-domains","vpn-domains"]'
+check 'fakeip-mixed-no-domain' "$(rule "$FAKE" 'has("domain")')" false
+
+# the prune is idempotent and drops a rule whose rule_set is an empty array as well
+build yt-domains
+prune_fakeip_dns_rule_without_lists
+check 'fakeip-prune-idempotent' "$(tags)" "[\"$FAKE\",\"$SERV\"]"
+config=$(printf '%s' "$config" | jq -c --arg k "$SERVICE_TAG" --arg t "$FAKE" '(.dns.rules[] | select(.[$k] == $t) | .rule_set) = []')
+prune_fakeip_dns_rule_without_lists
+check 'fakeip-prune-empty-rule-set' "$(tags)" "[\"$SERV\"]"
+
+# a rule of someone else with no rule_set is never touched
+rejects() { printf '%s' "$config" | jq -c '[.dns.rules[] | select(.action == "reject")] | length'; }
+before=$(rejects)
+prune_fakeip_dns_rule_without_lists
+check 'fakeip-prune-leaves-other-rules' "$(rejects)" "$before"
+[ "$before" -gt 0 ] && echo 'fakeip-reject-rules-present:OK' || echo 'fakeip-reject-rules-present:FAIL'
+
+echo DONE
+FLEOF
+    sed -i "s|NETSHIFT_LIB|$lib|g; s|BIN_PATH|$bin|g" "$drv"
+
+    local fl_out="/tmp/netshift-fakeiplists-out-$$.log"
+    ash "$drv" > "$fl_out" 2> "$fl_out.err" || true
+    local saw_done=0 line
+    while IFS= read -r line; do
+        case "$line" in
+            *:FAIL*) fail "$line" ;;
+            *:OK) pass "$line" ;;
+            DONE) saw_done=1 ;;
+            *) ;;
+        esac
+    done < "$fl_out"
+    if [ "$saw_done" = "1" ]; then
+        pass "fakeiplists-driver-completed:OK"
     else
-        fail "the scheme guard of the subscription fetchers (got: $guard)"
+        fail "fakeiplists-driver-completed:FAIL (driver aborted early: $(head -c 300 "$fl_out.err"))"
     fi
+    rm -f "$drv" "$fl_out" "$fl_out.err"
 }
 
 test_section_own_dns() {
@@ -25967,6 +26240,144 @@ LR
     rm -rf "$work"
 }
 
+test_component_update_lock() {
+    header "Component updates are serialized"
+    local work out
+    work="/tmp/netshift-component-lock-$$"
+    mkdir -p "$work"
+    out="$(
+        . "$NETSHIFT_LIB_DIR/updater.sh"
+        UPDATES_COMPONENT_LOCK_FILE="$work/lock"
+        slow_update() { : > "$work/started"; sleep 3; echo '{"success":true}'; }
+        fast_update() { echo '{"success":true}'; }
+        updates_with_component_lock slow_update > "$work/first" &
+        pid=$!
+        n=0
+        while [ ! -f "$work/started" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+        if updates_with_component_lock fast_update > "$work/second"; then echo concurrent=allowed; else echo concurrent=refused; fi
+        wait "$pid"
+        if updates_with_component_lock fast_update > /dev/null; then echo after=allowed; else echo after=refused; fi
+        jq -r '.success' "$work/second"
+    )"
+    expect_line "$out" "concurrent component update is refused" "concurrent=refused"
+    expect_line "$out" "the lock is released after the update" "after=allowed"
+    expect_line "$out" "the refused update returns a failure JSON" "false"
+    rm -rf "$work"
+}
+
+
+test_tls_cipher_suites() {
+    header "A plain TLS link can carry cipher suites, and an empty list adds none"
+
+    # shellcheck disable=SC1090
+    . "$NETSHIFT_LIB_DIR/sing_box_config_manager.sh"
+    local cfg out
+    cfg='{"outbounds":[{"tag":"proxy","type":"vless"}]}'
+    out=$(sing_box_cm_set_tls_for_outbound "$cfg" proxy example.com "" null "" "" "" "" '["TLS_AES_128_GCM_SHA256"]')
+    if printf '%s' "$out" | jq -e '.outbounds[0].tls.cipher_suites == ["TLS_AES_128_GCM_SHA256"]' > /dev/null; then
+        pass "cipher-suites-are-written"
+    else
+        fail "cipher_suites was not written" "$out"
+    fi
+    out=$(sing_box_cm_set_tls_for_outbound "$cfg" proxy example.com "" null "" "" "" "")
+    if printf '%s' "$out" | jq -e '.outbounds[0].tls | has("cipher_suites") | not' > /dev/null; then
+        pass "no-cipher-suites-without-a-list"
+    else
+        fail "cipher_suites appeared without a list" "$out"
+    fi
+}
+
+test_wan_wait() {
+    header "A missing default route does not spend the sing-box crash budget"
+
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift" body
+    body=$(awk '/^monitor_sing_box\(\) \{/{p=1} p{print} p && /^}/{exit}' "$bin")
+    if printf '%s\n' "$body" | awk '
+        /No default route/ { seen = 1 }
+        seen && /continue/ { held = 1 }
+        /crash_count=\$\(\(crash_count \+ 1\)\)/ { if (!held) bad = 1 }
+        END { exit (seen && held && !bad) ? 0 : 1 }
+    '; then
+        pass "no-route-continues-before-the-crash-count"
+    else
+        fail "the monitor counts a crash before it notices there is no route"
+    fi
+}
+
+test_subscription_shrink_guard() {
+    header "A short subscription answer does not replace a working cache"
+
+    # shellcheck disable=SC1090
+    . "$NETSHIFT_LIB_DIR/helpers.sh"
+    local work old new
+    work="/tmp/netshift-shrink-$$"
+    mkdir -p "$work"
+    old="$work/old.json"
+    new="$work/new.json"
+    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"},{"type":"vless"},{"type":"vless"},{"type":"direct"}]}' > "$old"
+    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"direct"}]}' > "$new"
+    if subscription_cache_shrunk "$old" "$new"; then
+        pass "half-or-less-is-a-shrink"
+    else
+        fail "4 nodes to 1 was not treated as a shrink"
+    fi
+    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"},{"type":"vless"}]}' > "$new"
+    if subscription_cache_shrunk "$old" "$new"; then
+        fail "3 of 4 nodes was treated as a shrink"
+    else
+        pass "more-than-half-is-kept"
+    fi
+    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"}]}' > "$old"
+    if subscription_cache_shrunk "$old" "$new"; then
+        fail "a short cache was guarded"
+    else
+        pass "a-cache-under-4-nodes-is-not-guarded"
+    fi
+    rm -rf "$work"
+}
+
+test_rule_overlaps() {
+    header "Overlapping domains and lists are reported before the config is built"
+
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift" work log
+    work="/tmp/netshift-overlap-$$"
+    mkdir -p "$work"
+    log="$work/log"
+    (
+        for fn in _overlap_note _overlap_domain _overlap_list _overlap_collect warn_section_rule_overlaps; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+        log() { printf '%s\n' "$1" >> "$log"; }
+        foreach_active_section() { _overlap_collect one; _overlap_collect two; }
+        config_get() {
+            if [ "$2" = "two" ]; then
+                eval "$1=exclusion"
+            else
+                eval "$1=proxy"
+            fi
+        }
+        config_list_foreach() {
+            if [ "$1" = "one" ] && [ "$2" = "user_domains" ]; then
+                "$3" example.com
+                "$3" discord.com
+            fi
+            if [ "$1" = "two" ] && [ "$2" = "user_domains" ]; then
+                "$3" a.example.com
+            fi
+            if [ "$2" = "community_lists" ]; then
+                "$3" russia_inside
+            fi
+        }
+        warn_section_rule_overlaps
+    )
+    if grep -q 'russia_inside' "$log" && grep -q 'example.com' "$log" && grep -q 'a.example.com' "$log"; then
+        pass "overlap-and-shadow-are-logged"
+    else
+        fail "expected a shared list and a shadowed domain" "$(cat "$log" 2> /dev/null)"
+    fi
+    rm -rf "$work"
+}
+
 test_subscription_fuller_list() {
     header "Subscription: the Xray list is kept when the sing-box one has fewer nodes"
 
@@ -25988,51 +26399,34 @@ NETSHIFT_LIB="LIB_DIR_PLACEHOLDER"
 . "LIB_DIR_PLACEHOLDER/sing_box_config_facade.sh"
 get_outbound_tag_by_section() { printf '%s-out' "$1"; }
 for fn in download_subscription_into_cache fetch_subscription_candidate ensure_subscription_cache_dir \
-          get_subscription_user_agent_cache_path get_subscription_rejected_cache_path \
+          recover_interrupted_subscription_clear restore_subscription_clear_backup get_subscription_user_agent_cache_path get_subscription_rejected_cache_path \
           subscription_url_cache_matches; do
     eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "BIN_PATH_PLACEHOLDER")"
 done
 log() { :; }
-uci() {
-    case "$*" in
-    *subscription_user_agent) [ -n "${TEST_UA:-}" ] && printf '%s' "$TEST_UA"; return 0 ;;
-    *subscription_format_preference) printf '%s' "${TEST_FORMAT:-auto}"; return 0 ;;
-    *) return 1 ;;
-    esac
-}
+# the per-section format preference is the only UCI value read
+uci() { case "$*" in *subscription_format_preference*) printf '%s' "${TEST_FORMAT:-}" ;; *) return 1 ;; esac; }
 subscription_refresh_info() { :; }
 load_subscription_client_identity() { SUBSCRIPTION_USER_AGENT="${TEST_UA:-}"; }
 get_sing_box_version() { printf '1.12.0'; }
 SUBSCRIPTION_CACHE_FOLDER="$WORK/cache"
 TMP_SUBSCRIPTION_DOWNLOAD_FOLDER="$WORK/dl"
-# The panel: a sing-box client gets two nodes, an Xray client gets four (a vless pair, two hysteria2).
+# The panel: a sing-box client gets two nodes, an Xray client gets what XRAYFILE holds (four nodes: a
+# vless pair and two hysteria2; or one node; or a refusal).
 download_subscription() {
     echo "$7" >> "$WORK/asked"
     case "$7" in
-    singbox/*) cp "$WORK/singbox.json" "$2" ;;
-    Happ/*)
-        case "${XRAYFILE:-four}" in
-        four) cp "$WORK/xray.json" "$2" ;;
-        one) cp "$WORK/one.json" "$2" ;;
-        equal) cp "$WORK/equal.json" "$2" ;;
-        object) cp "$WORK/object.json" "$2" ;;
-        refuse) return 1 ;;
-        esac
-        ;;
-    Especial/*) cp "$WORK/singbox.json" "$2" ;;
+    singbox/*|Especial/*) cp "$WORK/singbox.json" "$2" ;;
+    Happ/*) [ "$XRAYFILE" != refuse ] || return 1; cp "$WORK/$XRAYFILE.json" "$2" ;;
     *) return 1 ;;
     esac
 }
 run() { download_subscription_into_cache main "https://sub.example.com/x" "$WORK/out.json" "$WORK/out.url" ""; }
+# state(): what the last refresh left
 state() {
-    local count asked ua marker left
-    count="$(subscription_proxy_count "$WORK/out.json")"
-    asked="$(tr '\n' ',' < "$WORK/asked")"
-    ua="$(cat "$(get_subscription_user_agent_cache_path main)" 2>/dev/null)"
-    marker=0
-    [ -f "$(get_subscription_user_agent_cache_path main).probed" ] && marker=1
-    left="$(find "$WORK/dl" -type f 2>/dev/null | wc -l | tr -d ' ')"
-    printf 'count=%s asked=%s ua=%s marker=%s left=%s\n' "$count" "$asked" "$ua" "$marker" "$left"
+    printf 'count=%s asked=%s ua=%s marker=%s left=%s\n' "$(subscription_proxy_count "$WORK/out.json")" \
+        "$(tr '\n' ',' < "$WORK/asked")" "$(cat "$WORK/cache/main.user_agent" 2>/dev/null)" \
+        "$([ -e "$WORK/cache/main.user_agent.probed" ] && echo 1 || echo 0)" "$(ls -A "$WORK/dl" 2>/dev/null | wc -l | tr -d ' ')"
 }
 FULLERDRV
     sed -i "s|LIB_DIR_PLACEHOLDER|${NETSHIFT_LIB_DIR}|g; s|BIN_PATH_PLACEHOLDER|${NETSHIFT_SRC}/usr/bin/netshift|g" "$drv"
@@ -26046,7 +26440,7 @@ FULLERDRV
   {"type": "direct", "tag": "direct"}
 ]}
 SBJSON
-    cat > "$work/xray.json" << 'XRJSON'
+    cat > "$work/four.json" << 'XRJSON'
 [
   {"remarks": "One", "outbounds": [
     {"protocol": "vless", "tag": "proxy", "settings": {"vnext": [{"address": "203.0.113.1", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
@@ -26131,6 +26525,8 @@ XROBJ
         "format-singbox-is-not-probed" "XRAYFILE=four TEST_FORMAT=singbox"
     fuller_case 'count=4 asked=Happ/1.0.0, ua=Happ/1.0.0 marker=0 left=0' \
         "format-xray-asks-the-xray-client-first" "XRAYFILE=four TEST_FORMAT=xray"
+    fuller_case 'count=3 asked=Happ/1.0.0, ua=Happ/1.0.0 marker=0 left=0' \
+        "explicit-xray-object-is-converted" "XRAYFILE=object TEST_FORMAT=xray"
     # one Xray client object is not a sing-box config: it is converted, and every outbound has a type
     out="$(env WORK="$work" XRAYFILE=object sh -c '. "'"$drv"'"; rm -rf "$WORK/cache" "$WORK/dl"; : > "$WORK/asked"; run
         printf "count=%s types=%s\n" "$(subscription_proxy_count "$WORK/out.json")" "$(jq -c "[.outbounds[].type]" "$WORK/out.json")"' 2> /dev/null)"
@@ -26140,6 +26536,153 @@ XROBJ
         fail "xray-object-is-converted-before-it-is-cached (got: $out)"
     fi
     rm -rf "$work" "$drv"
+}
+
+test_xray_flat_outbound() {
+    header "Xray JSON with flat outbound settings (Xray 26: address, port and id in settings)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+
+    local src="/tmp/netshift-xrayflat-$$.json" out
+    # Synthetic placeholder values only.
+    cat > "$src" << 'XRAYJSON'
+[
+  {"remarks": "Flat", "outbounds": [
+    {"protocol": "vless", "tag": "flat-1",
+     "settings": {"address": "203.0.113.10", "port": 8443, "id": "11111111-1111-1111-1111-111111111111",
+                  "encryption": "none", "flow": "xtls-rprx-vision", "level": 8},
+     "streamSettings": {"network": "tcp", "security": "reality",
+       "realitySettings": {"serverName": "front.example.com", "publicKey": "PUBKEY", "shortId": "abcd", "fingerprint": "firefox"}}},
+    {"protocol": "trojan", "tag": "flat-2",
+     "settings": {"address": "203.0.113.11", "port": 443, "password": "secret"},
+     "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "t.example.com"}}},
+    {"protocol": "freedom", "tag": "direct"}
+  ]},
+  {"remarks": "More", "outbounds": [
+    {"protocol": "shadowsocks", "tag": "flat-ss",
+     "settings": {"address": "203.0.113.20", "port": 8388, "method": "aes-256-gcm", "password": "pw:1/2"}},
+    {"protocol": "shadowsocks", "tag": "ss-no-method",
+     "settings": {"address": "203.0.113.21", "port": 8388, "password": "pw123"}},
+    {"protocol": "hysteria", "tag": "flat-hy2",
+     "settings": {"address": "203.0.113.22", "port": 443, "version": 2},
+     "streamSettings": {"network": "hysteria", "hysteriaSettings": {"version": 2, "auth": "hy2secret"}, "security": "tls", "tlsSettings": {"serverName": "h.example.com"}}},
+    {"protocol": "vless", "tag": "both-forms",
+     "settings": {"address": "203.0.113.24", "port": 1111, "id": "44444444-4444-4444-4444-444444444444",
+                  "vnext": [{"address": "203.0.113.25", "port": 2222, "users": [{"id": "55555555-5555-5555-5555-555555555555", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "b.example.com"}}},
+    {"protocol": "vless", "tag": "no-port",
+     "settings": {"address": "203.0.113.26", "id": "66666666-6666-6666-6666-666666666666", "encryption": "none"}},
+    {"protocol": "vless", "tag": "no-id",
+     "settings": {"address": "203.0.113.27", "port": 443, "encryption": "none"}}
+  ]},
+  {"remarks": "Legacy", "outbounds": [
+    {"protocol": "vless", "tag": "legacy-1",
+     "settings": {"vnext": [{"address": "203.0.113.12", "port": 443,
+                  "users": [{"id": "22222222-2222-2222-2222-222222222222", "encryption": "none"}]}]},
+     "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "l.example.com"}}}
+  ]}
+]
+XRAYJSON
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        xray_json_to_uri_lines "$src" 2> /dev/null
+    )"
+    rm -f "$src"
+
+    if printf '%s\n' "$out" | grep -q '^vless://11111111-1111-1111-1111-111111111111@203.0.113.10:8443?.*flow=xtls-rprx-vision'; then
+        pass "flat-vless-reality-with-flow"
+    else
+        fail "flat vless outbound not converted (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '^trojan://secret@203.0.113.11:443?'; then
+        pass "flat-trojan"
+    else
+        fail "flat trojan outbound not converted (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '^vless://22222222-2222-2222-2222-222222222222@203.0.113.12:443?'; then
+        pass "legacy-vnext-still-converted"
+    else
+        fail "vnext outbound no longer converted (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '^ss://aes-256-gcm:pw%3A1%2F2@203.0.113.20:8388'; then
+        pass "flat-shadowsocks-carries-its-method"
+    else
+        fail "flat shadowsocks lost the cipher (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '203.0.113.21'; then
+        fail "a shadowsocks node without a cipher was built (got: $out)"
+    else
+        pass "shadowsocks-without-method-dropped"
+    fi
+    if printf '%s\n' "$out" | grep -q '^hysteria2://hy2secret@203.0.113.22:443?'; then
+        pass "flat-hysteria2"
+    else
+        fail "flat hysteria2 not converted (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '^vless://55555555-5555-5555-5555-555555555555@203.0.113.25:2222?' &&
+        ! printf '%s\n' "$out" | grep -q '203.0.113.24'; then
+        pass "vnext-wins-over-flat-address"
+    else
+        fail "an outbound with both forms is not read from vnext alone (got: $out)"
+    fi
+    if printf '%s\n' "$out" | grep -q '203.0.113.26\|203.0.113.27'; then
+        fail "a flat node without a port or an id was built (got: $out)"
+    else
+        pass "incomplete-flat-nodes-dropped"
+    fi
+    if [ "$(printf '%s\n' "$out" | grep -c .)" = "6" ]; then
+        pass "no-extra-or-missing-nodes"
+    else
+        fail "expected 6 nodes (got: $out)"
+    fi
+
+    # Whatever address reaches the fetchers (an INCY link, a hand-edited config), only http(s) is fetched
+    local guard
+    guard="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        log() { :; }
+        printf 'is:'
+        for u in http://a.example/x https://a.example/x HTTPS://A.example/x file:///etc/passwd ftp://a.example/x '--post-file=/etc/shadow' ''; do
+            subscription_url_is_http "$u" && printf 'y' || printf 'n'
+        done
+        printf '\n'
+        rm -f /tmp/netshift-guard-$$ /tmp/netshift-wget-$$
+        # A stub that succeeds and records its arguments. The real wget also refuses
+        # file://, so a green result against it would not prove the guard ran.
+        wget() {
+            printf '%s\n' "$*" >> /tmp/netshift-wget-$$
+            local prev="" arg out=""
+            for arg in "$@"; do
+                if [ "$prev" = "-O" ]; then
+                    out="$arg"
+                fi
+                prev="$arg"
+            done
+            [ -n "$out" ] && printf 'x' > "$out"
+            return 0
+        }
+        download_subscription "file:///etc/hostname" /tmp/netshift-guard-$$ "" 1 0 1 "" 0 && printf 'dl:fetched\n' || printf 'dl:refused\n'
+        [ -e /tmp/netshift-guard-$$ ] && printf 'file:written\n' || printf 'file:none\n'
+        check_subscription_connectivity "ftp://a.example/x" "" 1 0 1 && printf 'conn:ok\n' || printf 'conn:refused\n'
+        rm -f /tmp/netshift-guard-$$ /tmp/netshift-wget-$$
+    )"
+    if [ "$guard" = "is:yyynnnn
+dl:refused
+file:none
+conn:refused" ]; then
+        pass "only-http-subscription-addresses-are-fetched"
+    else
+        fail "the scheme guard of the subscription fetchers (got: $guard)"
+    fi
 }
 
 test_dnat_bypass_sets() {
@@ -26264,7 +26807,7 @@ DRVEOF
     local bin="${NETSHIFT_SRC}/usr/bin/netshift"
     local mon
     mon="$(awk -v f="monitor_sing_box" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
-    if printf '%s\n' "$mon" | grep -qE '^[[:space:]]*nft_sync_dnat_sets$'; then
+    if printf '%s\n' "$mon" | grep -qF '|| nft_sync_dnat_sets'; then
         pass "monitor-refreshes-forwarded-ports"
     else
         fail "monitor_sing_box does not call nft_sync_dnat_sets"
@@ -26278,18 +26821,30 @@ BIN="BIN_PATH_PLACEHOLDER"
 . "$LIB/constants.sh"
 # shellcheck disable=SC1090
 . "$LIB/nft.sh"
+# shellcheck disable=SC1090
+. "$LIB/helpers.sh"
 NFT_TABLE_NAME="$SCN_TABLE"
 log() { :; }
 nolog() { :; }
 echolog() { :; }
 netshift_ipv6_enabled() { return 1; }
-get_global_proxy_section() { :; }
-config_get() { eval "$1=\"\${4:-}\""; }
+get_global_proxy_section() { printf '%s' "${SCN_GLOBALPROXY:-}"; }
+config_get() {
+    eval "$1=\"${4:-}\""
+    case "$3" in
+        connection_type) eval "$1=proxy" ;;
+        fully_routed_ips) eval "$1=\"${SCN_FULLROUTED:-}\"" ;;
+        direct_tcp_ports) eval "$1=\"${SCN_DIRECT_TCP:-}\"" ;;
+    esac
+}
 config_get_bool() {
     eval "$1=\"\${4:-0}\""
-    [ "$3" = "block_doh" ] && eval "$1=\"${SCN_BLOCKDOH:-0}\""
+    case "$3" in
+        block_doh) eval "$1=\"${SCN_BLOCKDOH:-0}\"" ;;
+        dnat_bypass) eval "$1=\"${SCN_DNAT_BYPASS:-1}\"" ;;
+    esac
 }
-config_foreach() { :; }
+config_foreach() { [ -z "${SCN_FULLROUTED:-}" ] || "$1" main "${3:-}"; }
 config_list_foreach() { :; }
 section_is_disabled() { return 1; }
 nft_bypass_requested() { return 1; }
@@ -26332,10 +26887,26 @@ WIREOF
     *"1.1.1.1"*) pass "forwarded-port-return-keeps-doh" ;;
     *) fail "block_doh does not exclude DoH resolvers from the forwarded-port return" "$rule" ;;
     esac
+    chain="$(SCN_TABLE="dnatwireoff$$" SCN_DNAT_BYPASS=0 sh "$wired" 2>/dev/null || true)"
+    nft delete table inet "dnatwireoff$$" 2>/dev/null || true
+    if [ -n "$chain" ] && ! printf '%s\n' "$chain" | grep -q "@${NFT_DNAT_TCP_SET_NAME}"; then
+        pass "forwarded-port bypass is disabled by default"
+    else
+        fail "forwarded-port bypass must be opt-in"
+    fi
+    chain="$(SCN_TABLE="dnatwiregp$$" SCN_GLOBALPROXY=main SCN_FULLROUTED=192.168.1.0/24 \
+        SCN_DIRECT_TCP=22 sh "$wired" 2>/dev/null || true)"
+    nft delete table inet "dnatwiregp$$" 2>/dev/null || true
+    rule="$(printf '%s\n' "$chain" | grep 'tcp dport 22' | head -1)"
+    if [ -n "$rule" ] && ! printf '%s\n' "$rule" | grep -q 'saddr !=' &&
+        printf '%s\n' "$chain" | grep -F "@$NFT_DNAT_TCP_SET_NAME" | grep -q 'saddr != 192.168.1.0/24'; then
+        pass "whole-device exclusions apply to DNAT but do not change global direct ports"
+    else
+        fail "DNAT must not change direct ports in global proxy" "$chain"
+    fi
     rm -f "$wired"
     rm -rf "$work"
 }
-
 
 test_check_jitter() {
     header "Stable spread of URLTest checks and subscription refreshes"
@@ -26345,7 +26916,7 @@ test_check_jitter() {
     # shellcheck disable=SC1090
     . "$NETSHIFT_LIB_DIR/sing_box_config_manager.sh"
 
-    local plain again seconds
+    local plain again seconds jittered urltest_json urltest_interval urltest_idle
     plain="$(jitter_duration 3m salt 0)"
     if [ "$plain" = "3m" ]; then
         pass "jitter-off-keeps-the-interval"
@@ -26366,6 +26937,16 @@ test_check_jitter() {
     else
         fail "25% of 3m is not 135-225s" "$plain"
     fi
+    urltest_json="$(sing_box_cm_add_urltest_outbound '{"outbounds":[]}' jittered '[]' '' "$plain" 50)"
+    urltest_interval="$(printf '%s' "$urltest_json" | jq -r '.outbounds[0].interval')"
+    urltest_idle="$(printf '%s' "$urltest_json" | jq -r '.outbounds[0].idle_timeout // "30m"')"
+    seconds="${urltest_interval%s}"
+    if [ "$urltest_interval" = "$plain" ] && [ "$seconds" -ge 135 ] && [ "$seconds" -le 225 ] &&
+        [ "$(_duration_to_seconds "$urltest_idle")" -ge "$seconds" ]; then
+        pass "jittered-urltest-config-has-bounded-interval-and-safe-idle-timeout"
+    else
+        fail "jittered URLTest interval is not safe in the built outbound" "$urltest_json"
+    fi
 
     plain="$(jitter_offset 60 "cron:1h:aa:bb:cc:dd:ee:ff" 25)"
     again="$(jitter_offset 60 "cron:1h:aa:bb:cc:dd:ee:ff" 25)"
@@ -26376,104 +26957,36 @@ test_check_jitter() {
     fi
 }
 
-
-test_rule_overlaps() {
-    header "Overlapping domains and lists are reported before the config is built"
-
-    local bin="${NETSHIFT_SRC}/usr/bin/netshift" work log
-    work="/tmp/netshift-overlap-$$"
-    mkdir -p "$work"
-    log="$work/log"
-    (
-        for fn in _overlap_note _overlap_domain _overlap_list _overlap_collect warn_section_rule_overlaps; do
-            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
-        done
-        log() { printf '%s\n' "$1" >> "$log"; }
-        foreach_active_section() { _overlap_collect one; _overlap_collect two; }
-        config_get() {
-            if [ "$2" = "two" ]; then
-                eval "$1=exclusion"
-            else
-                eval "$1=proxy"
-            fi
-        }
-        config_list_foreach() {
-            if [ "$1" = "one" ] && [ "$2" = "user_domains" ]; then
-                "$3" example.com
-                "$3" discord.com
-            fi
-            if [ "$1" = "two" ] && [ "$2" = "user_domains" ]; then
-                "$3" a.example.com
-            fi
-            if [ "$2" = "community_lists" ]; then
-                "$3" russia_inside
-            fi
-        }
-        warn_section_rule_overlaps
-    )
-    if grep -q 'russia_inside' "$log" && grep -q 'example.com' "$log" && grep -q 'a.example.com' "$log"; then
-        pass "overlap-and-shadow-are-logged"
-    else
-        fail "expected a shared list and a shadowed domain" "$(cat "$log" 2> /dev/null)"
-    fi
-    rm -rf "$work"
-}
-
-
-test_subscription_shrink_guard() {
-    header "A short subscription answer does not replace a working cache"
-
-    # shellcheck disable=SC1090
-    . "$NETSHIFT_LIB_DIR/helpers.sh"
-    local work old new
-    work="/tmp/netshift-shrink-$$"
-    mkdir -p "$work"
-    old="$work/old.json"
-    new="$work/new.json"
-    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"},{"type":"vless"},{"type":"vless"},{"type":"direct"}]}' > "$old"
-    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"direct"}]}' > "$new"
-    if subscription_cache_shrunk "$old" "$new"; then
-        pass "half-or-less-is-a-shrink"
-    else
-        fail "4 nodes to 1 was not treated as a shrink"
-    fi
-    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"},{"type":"vless"}]}' > "$new"
-    if subscription_cache_shrunk "$old" "$new"; then
-        fail "3 of 4 nodes was treated as a shrink"
-    else
-        pass "more-than-half-is-kept"
-    fi
-    printf '%s\n' '{"outbounds":[{"type":"vless"},{"type":"vless"}]}' > "$old"
-    if subscription_cache_shrunk "$old" "$new"; then
-        fail "a short cache was guarded"
-    else
-        pass "a-cache-under-4-nodes-is-not-guarded"
-    fi
-    rm -rf "$work"
-}
-
-
 test_happ_crypt4() {
     header "A Happ crypt4 link decrypts to the subscription it wraps"
 
     # shellcheck disable=SC1090
     . "$NETSHIFT_LIB_DIR/helpers.sh"
-    local work plain secret key iv b64 out
+    local work plain secret key iv b64 urlsafe short_b64 out
     work="/tmp/netshift-happ-$$"
     mkdir -p "$work"
+    if (
+        eval "$(awk '/^wait_for_subscription_connectivity\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$NETSHIFT_SRC/usr/bin/netshift")"
+        load_subscription_client_identity() { :; }
+        check_subscription_connectivity() { return 1; }
+        log() { :; }
+        wait_for_subscription_connectivity main 'happ://crypt4/example' '' 1 0 1 &&
+            ! wait_for_subscription_connectivity main 'https://example.com/feed' '' 1 0 1
+    ); then
+        pass "crypt4-bypasses-network-preflight"
+    else
+        fail "embedded crypt4 must not require connectivity; HTTP still must"
+    fi
     plain="vless://00000000-0000-4000-8000-000000000001@example.com:443?encryption=none&security=tls&sni=example.com#HappNode"
     secret="my-custom-device-hwid"
-    if ! command -v openssl > /dev/null 2>&1; then
-        if happ_decrypt_crypt4 "happ://crypt4/AAECAwQFBgcICQoLDA0ODw==" "$work/out" "$secret"; then
-            fail "crypt4 decrypted without openssl"
-        else
-            pass "crypt4-without-openssl-is-refused"
-        fi
-        if [ "$(happ_link_kind "happ://crypt5/aaaa")" = "crypt5" ]; then
-            pass "crypt5-is-recognized"
-        else
-            fail "crypt5 was not recognized"
-        fi
+    if ! command -v happ_decrypt_crypt4 > /dev/null 2>&1; then
+        fail "crypt4 decrypt function is present"
+        rm -rf "$work"
+        return
+    fi
+    if ! command -v openssl > /dev/null 2>&1 || ! command -v base64 > /dev/null 2>&1 ||
+        ! command -v sha256sum > /dev/null 2>&1 || ! command -v od > /dev/null 2>&1; then
+        fail "OpenWrt smoke image has crypt4 crypto dependencies"
         rm -rf "$work"
         return
     fi
@@ -26488,24 +27001,84 @@ test_happ_crypt4() {
     cat "$work/iv" "$work/ct" > "$work/raw"
     b64=$(base64 < "$work/raw" | tr -d '\n')
     printf '%s' "$plain" > "$work/plain"
-    if happ_decrypt_crypt4 "happ://crypt4/${b64}" "$work/out" "$secret" && cmp -s "$work/out" "$work/plain"; then
-        pass "hwid-crypt4-decrypts"
+    if happ_decrypt_crypt4 "happ://crypt4/${b64}#main" "$work/out" "$secret" && cmp -s "$work/out" "$work/plain"; then
+        pass "hwid-crypt4-decrypts-with-fragment"
     else
-        fail "crypt4 with the section HWID did not decrypt" "$(cat "$work/out" 2> /dev/null)"
+        fail "crypt4 with a named fragment did not decrypt" "$(cat "$work/out" 2> /dev/null)"
+    fi
+    if [ "$(happ_link_kind "happ://crypt4")" = "crypt4" ] && [ "$(happ_link_kind "crypt4")" = "crypt4" ]; then
+        pass "crypt4-without-trailing-slash-is-recognized"
+    else
+        fail "crypt4 without a trailing slash was not recognized"
+    fi
+    urlsafe=$(printf '%s' "$b64" | tr '+/' '-_')
+    if happ_decrypt_crypt4 "crypt4/${urlsafe}" "$work/out" "$secret" && cmp -s "$work/out" "$work/plain"; then
+        pass "urlsafe-base64-crypt4-decrypts"
+    else
+        fail "URL-safe base64 crypt4 did not decrypt"
     fi
     key=$(printf '%s' "HappDefaultSalt" | sha256sum | awk '{print $1}')
     printf '%s' "$plain" | openssl enc -aes-256-cbc -K "$key" -iv "$iv" -out "$work/ct"
     cat "$work/iv" "$work/ct" > "$work/raw"
     b64=$(base64 < "$work/raw" | tr -d '\n')
-    if happ_decrypt_crypt4 "crypt4/${b64}" "$work/out" "" && cmp -s "$work/out" "$work/plain"; then
-        pass "default-salt-crypt4-decrypts"
+    if happ_decrypt_crypt4 "crypt4/${b64}" "$work/out" "wrong-section-hwid" && cmp -s "$work/out" "$work/plain"; then
+        pass "default-salt-is-tried-after-wrong-section-hwid"
     else
-        fail "crypt4 with the default salt did not decrypt"
+        fail "default salt was not tried after an unrelated section HWID"
     fi
-    if [ "$(happ_link_kind "happ://crypt5/aaaa")" = "crypt5" ]; then
-        pass "crypt5-is-recognized"
+    # Encrypt a response larger than the old 8193-byte ceiling.
+    awk -v node="$plain" 'BEGIN { for (i = 1; i <= 100; i++) print node i }' > "$work/plain-large"
+    openssl enc -aes-256-cbc -K "$key" -iv "$iv" -in "$work/plain-large" -out "$work/ct"
+    {
+        printf '  HaPP://Crypt4/'
+        cat "$work/iv" "$work/ct" | base64 | tr -d '\n'
+        printf '\r\n'
+    } > "$work/http-body"
+    if [ "$(wc -c < "$work/http-body")" -gt 8193 ] &&
+        [ "$(happ_body_kind "$work/http-body")" = crypt4 ] &&
+        happ_decrypt_crypt4 - "$work/out" wrong-hwid "$work/http-body" &&
+        cmp -s "$work/plain-large" "$work/out"; then
+        pass "large HTTPS body decrypts from a file"
     else
-        fail "crypt5 was not recognized"
+        fail "large HTTPS body did not decrypt"
+    fi
+    if (
+        eval "$(awk '/^fetch_subscription_candidate\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$NETSHIFT_SRC/usr/bin/netshift")"
+        download_subscription() { cp "$work/http-body" "$2"; }
+        normalize_subscription_to_singbox() {
+            cmp -s "$1" "$work/plain-large" || return 1
+            printf '%s\n' '{"outbounds":[{"type":"vless","tag":"test"}]}' > "$2"
+        }
+        fetch_subscription_candidate main https://example.invalid/sub "$work/fetched" '' test 0 &&
+            validate_subscription_file "$work/fetched"
+    ); then
+        pass "downloaded crypt4 response reaches the normal subscription parser"
+    else
+        fail "downloaded crypt4 response did not reach the normal subscription parser"
+    fi
+    if [ "$(happ_link_kind "happ://crypt5/aaaa")" = "crypt5" ] && [ "$(happ_link_kind "crypt2/aaaa")" = "crypt2" ] && [ "$(happ_link_kind "happ://crypt3/aaaa")" = "crypt3" ]; then
+        pass "unsupported-happ-encryption-kinds-are-distinguished"
+    else
+        fail "unsupported Happ encryption kinds were not distinguished"
+    fi
+    if happ_decrypt_crypt4 "happ://crypt4/A" "$work/out" "$secret"; then
+        fail "crypt4 accepted base64 with an impossible remainder"
+    else
+        pass "crypt4-rejects-base64-remainder-one"
+    fi
+    head -c 16 /dev/zero > "$work/raw"
+    short_b64=$(base64 < "$work/raw" | tr -d '\n')
+    if happ_decrypt_crypt4 "crypt4/${short_b64}" "$work/out" "$secret"; then
+        fail "crypt4 accepted a payload shorter than an IV and one block"
+    else
+        pass "crypt4-rejects-short-payload"
+    fi
+    head -c 17 /dev/zero > "$work/raw"
+    short_b64=$(base64 < "$work/raw" | tr -d '\n')
+    if happ_decrypt_crypt4 "crypt4/${short_b64}" "$work/out" "$secret"; then
+        fail "crypt4 accepted a payload whose length is not a block multiple"
+    else
+        pass "crypt4-rejects-non-block-payload"
     fi
     if happ_decrypt_crypt4 "https://example.com/sub" "$work/out" ""; then
         fail "a plain subscription URL was treated as crypt4"
@@ -26515,44 +27088,53 @@ test_happ_crypt4() {
     rm -rf "$work"
 }
 
-
-test_wan_wait() {
-    header "A missing default route does not spend the sing-box crash budget"
-
-    local bin="${NETSHIFT_SRC}/usr/bin/netshift" body
-    body=$(awk '/^monitor_sing_box\(\) \{/{p=1} p{print} p && /^}/{exit}' "$bin")
-    if printf '%s\n' "$body" | awk '
-        /No default route/ { seen = 1 }
-        seen && /continue/ { held = 1 }
-        /crash_count=\$\(\(crash_count \+ 1\)\)/ { if (!held) bad = 1 }
-        END { exit (seen && held && !bad) ? 0 : 1 }
-    '; then
-        pass "no-route-continues-before-the-crash-count"
+test_readonly_acl() {
+    header "Read-only RPC entry point rejects mutation"
+    local wrapper="/luci-app-netshift/root/usr/bin/netshift-read" work out rc
+    work="$(mktemp -d)" || return 1
+    if jq -e '."luci-app-netshift".read.file["/usr/bin/netshift-read"] == ["exec"] and (."luci-app-netshift".read.file | keys) == ["/usr/bin/netshift-read"] and ."luci-app-netshift".write.file["/usr/bin/netshift-read"] == ["exec"] and ."luci-app-netshift".write.file["/usr/bin/netshift"] == ["exec"] and ."luci-app-netshift".write.file["/etc/init.d/netshift"] == ["exec"]' /luci-app-netshift/root/usr/share/rpcd/acl.d/luci-app-netshift.json >/dev/null; then pass "ACL exposes only the read wrapper to read roles and provides it to write roles"; else fail "ACL exposes only the read wrapper to read roles and provides it to write roles"; fi
+    if [ -x "$wrapper" ] && ! grep -q '^LUCI_EXTRA_DEPENDS.*netshift' /luci-app-netshift/Makefile; then
+        pass "LuCI ships an executable read wrapper without a versioned backend dependency"
     else
-        fail "the monitor counts a crash before it notices there is no route"
+        fail "LuCI ships an executable read wrapper without a versioned backend dependency"
     fi
-}
-
-
-test_tls_cipher_suites() {
-    header "A plain TLS link can carry cipher suites, and an empty list adds none"
-
-    # shellcheck disable=SC1090
-    . "$NETSHIFT_LIB_DIR/sing_box_config_manager.sh"
-    local cfg out
-    cfg='{"outbounds":[{"tag":"proxy","type":"vless"}]}'
-    out=$(sing_box_cm_set_tls_for_outbound "$cfg" proxy example.com "" null "" "" "" "" '["TLS_AES_128_GCM_SHA256"]')
-    if printf '%s' "$out" | jq -e '.outbounds[0].tls.cipher_suites == ["TLS_AES_128_GCM_SHA256"]' > /dev/null; then
-        pass "cipher-suites-are-written"
+    for list in READ_COMMANDS READ_CLASH_COMMANDS; do
+        sed -n "/^const $list = new Set(/,/^]);/p" /fe-app-netshift/src/helpers/executeShellCommand.ts | sed -n "s/^[[:space:]]*'\\([^']*\\)',*$/\\1/p" | sort > "$work/frontend-$list"
+    done
+    sed -n '/^get_status |/p' "$wrapper" | tr '|' '\n' | sed -e 's/^[[:space:]]*//' -e 's/)$//' -e 's/[[:space:]]*$//' | sort > "$work/wrapper-READ_COMMANDS"
+    sed -n '/^    get_proxies |/,/^    \*)/p' "$wrapper" | grep -oE 'get_[a-z_]+' | sort > "$work/wrapper-READ_CLASH_COMMANDS"
+    for list in READ_COMMANDS READ_CLASH_COMMANDS; do
+        if cmp -s "$work/frontend-$list" "$work/wrapper-$list"; then pass "$list matches the RPC wrapper"; else fail "$list differs from the RPC wrapper"; fi
+    done
+    if grep -Eq 'get_config_warnings|get_group_latency' "$work/frontend-READ_COMMANDS" "$work/frontend-READ_CLASH_COMMANDS" "$work/wrapper-READ_COMMANDS" "$work/wrapper-READ_CLASH_COMMANDS"; then
+        fail "unused read-only commands are not exposed"
     else
-        fail "cipher_suites was not written" "$out"
+        pass "unused read-only commands are not exposed"
     fi
-    out=$(sing_box_cm_set_tls_for_outbound "$cfg" proxy example.com "" null "" "" "" "")
-    if printf '%s' "$out" | jq -e '.outbounds[0].tls | has("cipher_suites") | not' > /dev/null; then
-        pass "no-cipher-suites-without-a-list"
-    else
-        fail "cipher_suites appeared without a list" "$out"
-    fi
+    printf '#!/bin/sh\nprintf "CALLED:%%s\\n" "$*"\n' > "$work/backend"
+    chmod +x "$work/backend"
+    if ! grep -Fq 'exec /usr/bin/netshift "$@"' "$wrapper"; then fail "read wrapper contains expected backend call"; rm -rf "$work"; return; fi
+    sed "s@exec /usr/bin/netshift @exec $work/backend @" "$wrapper" > "$work/wrapper"
+    chmod +x "$work/wrapper"
+    out="$("$work/wrapper" get_status)"
+    expect_line "$out" "status is forwarded" 'CALLED:get_status'
+    out="$("$work/wrapper" get_lan_info)"
+    expect_line "$out" "the Devices network information is forwarded" 'CALLED:get_lan_info'
+    out="$("$work/wrapper" clash_api get_proxies)"
+    expect_line "$out" "reading proxies is forwarded" 'CALLED:clash_api get_proxies'
+    out="$("$work/wrapper" show_sing_box_config)"
+    expect_line "$out" "viewing sing-box config is forwarded" 'CALLED:show_sing_box_config'
+    printf '#!/bin/sh\nprintf "PATH=%%s TMPDIR=%%s\\n" "$PATH" "${TMPDIR-unset}"\n' > "$work/backend"
+    chmod +x "$work/backend"
+    out="$(PATH=/tmp/netshift-untrusted TMPDIR=/tmp/netshift-untrusted "$work/wrapper" get_status)"
+    expect_line "$out" "read wrapper sanitizes PATH and TMPDIR" 'PATH=/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=unset'
+    for args in 'stop' 'subscription_update' 'component_action_async subscription clear_cache' 'clash_api set_group_proxy a b' 'config_snapshot restore 1' 'get_status extra' 'get_lan_info extra' 'clash_api get_proxies extra' 'clash_api get_proxy_latency group timeout extra'; do
+        # Intentional splitting: each test case is a fixed argument vector.
+        # shellcheck disable=SC2086
+        if "$work/wrapper" $args > "$work/out" 2>&1; then rc=0; else rc=$?; fi
+        if [ "$rc" -ne 0 ] && [ ! -s "$work/out" ]; then pass "read-only rejects $args"; else fail "read-only allowed $args"; fi
+    done
+    rm -rf "$work"
 }
 
 main() {
@@ -26712,7 +27294,6 @@ main() {
         sectiondns) test_section_own_dns ;;
         supportreport) test_support_report ;;
         fakeiplists) test_fakeip_rule_lists ;;
-        xrayflat) test_xray_flat_outbound ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in

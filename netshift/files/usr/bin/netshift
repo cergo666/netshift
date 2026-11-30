@@ -435,6 +435,55 @@ reap_orphan_subscription_cache_files() {
         log "Removed $removed cache file(s) of subscription links no longer listed in section '$section'" "info"
 }
 
+# Restore missing files only. A completed download is newer than anything in
+# the backup. Keep this operation under the same lock as the cache writer.
+restore_subscription_clear_backup() {
+    local backup_dir="$1" backup_file destination rc=0
+
+    for backup_file in "$backup_dir"/*; do
+        [ -f "$backup_file" ] || continue
+        destination="$SUBSCRIPTION_CACHE_FOLDER/${backup_file##*/}"
+        if [ -e "$destination" ] || [ -L "$destination" ]; then
+            rm -f "$backup_file" || rc=1
+        else
+            mv "$backup_file" "$destination" || rc=1
+        fi
+    done
+    rmdir "$backup_dir" 2>/dev/null || rc=1
+    return "$rc"
+}
+
+# 3 means a live update owns the cache, 1 means recovery failed.
+recover_interrupted_subscription_clear() {
+    local backup_dir acquired=0 restore_failed=0 lock_rc
+
+    [ "${SUBSCRIPTION_CACHE_RECOVERY_SKIP:-0}" = 1 ] && return 0
+    [ -n "$SUBSCRIPTION_CACHE_FOLDER" ] || return 0
+    for backup_dir in "$SUBSCRIPTION_CACHE_FOLDER"/.clear.*; do
+        [ -d "$backup_dir" ] || continue
+        if [ "${1:-}" != locked ] && [ "$acquired" -eq 0 ]; then
+            subscription_update_lock_acquire nowait
+            lock_rc=$?
+            case "$lock_rc" in
+                0) acquired=1 ;;
+                1) return 3 ;;
+                *) return 1 ;;
+            esac
+        fi
+        [ -d "$backup_dir" ] || continue
+        if ! restore_subscription_clear_backup "$backup_dir"; then
+            log "Cannot restore interrupted subscription cache clear from '$backup_dir'" "error"
+            restore_failed=1
+            break
+        fi
+        if [ -n "${SUBSCRIPTION_PENDING_APPLY_FLAG:-}" ]; then
+            : > "$SUBSCRIPTION_PENDING_APPLY_FLAG" 2>/dev/null || true
+        fi
+    done
+    [ "$acquired" -eq 0 ] || subscription_update_lock_release
+    return "$restore_failed"
+}
+
 ensure_subscription_cache_dir() {
     local state_dir_created=0 cache_dir_created=0
     local mkdir_errfile mkdir_rc
@@ -462,6 +511,7 @@ ensure_subscription_cache_dir() {
         chmod 700 "$NETSHIFT_STATE_DIR" 2>/dev/null
         chmod 700 "$SUBSCRIPTION_CACHE_FOLDER" 2>/dev/null
     fi
+    recover_interrupted_subscription_clear
 }
 
 migrate_subscription_cache_from_tmp() {
@@ -773,6 +823,11 @@ wait_for_subscription_connectivity() {
     local attempt
     local SUBSCRIPTION_HWID SUBSCRIPTION_DEVICE_OS SUBSCRIPTION_OS_VERSION SUBSCRIPTION_DEVICE_MODEL SUBSCRIPTION_USER_AGENT
 
+    # Embedded Happ subscriptions are decoded locally and have no network endpoint.
+    case "$(happ_link_kind "$subscription_url")" in
+    crypt4 | crypt5 | crypt2 | crypt3 | crypt) return 0 ;;
+    esac
+
     load_subscription_client_identity "$section"
     for attempt in $(seq 1 "$attempts"); do
         if check_subscription_connectivity "$subscription_url" "$service_proxy_address" 1 0 "$timeout"; then
@@ -794,10 +849,16 @@ wait_for_subscription_connectivity() {
 fetch_subscription_candidate() {
     local section="$1" url="$2" out="$3" proxy="$4" user_agent="$5" insecure="$6"
     local converted="${out}.cv"
+    # An extra request that the panel may refuse is not an error of the refresh
+    local SUBSCRIPTION_DOWNLOAD_FAIL_LEVEL=debug
 
-    download_subscription "$url" "$out" "$proxy" 3 2 10 "$user_agent" "$insecure" || return 1
+    download_subscription "$url" "$out" "$proxy" 1 2 10 "$user_agent" "$insecure" || return 1
     maybe_gunzip_subscription_file "$out"
     subscription_body_is_binary "$out" && return 1
+    if [ "$(happ_body_kind "$out")" = crypt4 ]; then
+        happ_decrypt_crypt4 - "$converted" "${SUBSCRIPTION_HWID:-}" "$out" &&
+            mv -f "$converted" "$out" || { rm -f "$converted"; return 1; }
+    fi
     # A single Xray client object also has .outbounds, but its outbounds have
     # .protocol and no string .type. That is not a sing-box config: convert it.
     validate_subscription_file "$out" && ! jq -e '
@@ -822,10 +883,10 @@ download_subscription_into_cache() {
     # in a multi-URL section keeps independent state. Empty = legacy bare paths.
     local urlhash="$6"
     local tmpfile persist_tmpfile url_tmpfile rejected_cache_path tmp_hash rejected_hash validation_reason file_size fallback_tmp
-    local configured_user_agent user_agent_cache_path cached_user_agent candidates_file probed_marker cached_xray_first
+    local configured_user_agent user_agent_cache_path cached_user_agent candidates_file
     local effective_user_agent download_ok winning_user_agent ua_tmpfile
-    local subscription_insecure subscription_format_preference
-    local alt_user_agent alt_tmpfile best_count alt_count
+    local subscription_insecure subscription_format_preference decrypt_rc subscription_kind
+    local alt_user_agent alt_tmpfile best_count alt_count probed_marker
     local SUBSCRIPTION_HWID SUBSCRIPTION_DEVICE_OS SUBSCRIPTION_OS_VERSION SUBSCRIPTION_DEVICE_MODEL SUBSCRIPTION_USER_AGENT
 
     ensure_subscription_cache_dir || {
@@ -852,7 +913,6 @@ download_subscription_into_cache() {
         log "Section '$section' sends an app HWID or device without a User-Agent; set subscription_user_agent of the same app, a panel may reject the mix" "warn"
     fi
     user_agent_cache_path="$(get_subscription_user_agent_cache_path "$section" "$urlhash")"
-    probed_marker="${user_agent_cache_path}.probed"
     configured_user_agent="$SUBSCRIPTION_USER_AGENT"
     cached_user_agent="$(cat "$user_agent_cache_path" 2>/dev/null)"
     # Per-section format preference reorders the UA probe (auto|xray|singbox).
@@ -861,11 +921,7 @@ download_subscription_into_cache() {
     subscription_format_preference="$(uci -q get "netshift.${section}.subscription_format_preference" 2>/dev/null)"
     [ -n "$subscription_format_preference" ] || subscription_format_preference="auto"
     candidates_file="${tmpfile}.ua"
-    cached_xray_first=0
-    case " $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in
-    *" $cached_user_agent "*) cached_xray_first=1 ;;
-    esac
-    if ! build_subscription_user_agent_candidates "$configured_user_agent" "$cached_user_agent" "$subscription_format_preference" "$cached_xray_first" > "$candidates_file"; then
+    if ! build_subscription_user_agent_candidates "$configured_user_agent" "$cached_user_agent" "$subscription_format_preference" > "$candidates_file"; then
         log "Failed to build subscription User-Agent candidate list for section '$section'" "error"
         rm -f "$tmpfile" "$candidates_file"
         return 11
@@ -886,8 +942,10 @@ download_subscription_into_cache() {
     # An encrypted Happ link is the subscription itself: there is nothing to fetch.
     # crypt4 opens with the section HWID or Happ's default salt. crypt5 is RSA
     # and is refused here so it is not passed to wget as if it were an address.
-    case "$(happ_link_kind "$subscription_url")" in
+    subscription_kind="$(happ_link_kind "$subscription_url")"
+    case "$subscription_kind" in
     crypt4)
+        decrypt_rc=0
         if happ_decrypt_crypt4 "$subscription_url" "$tmpfile" "${SUBSCRIPTION_HWID:-}"; then
             if validate_subscription_file "$tmpfile" \
                 || { normalize_subscription_to_singbox "$tmpfile" "$fallback_tmp" "$section" \
@@ -896,15 +954,26 @@ download_subscription_into_cache() {
                 download_ok=1
                 log "Subscription for section '$section' decrypted from a Happ crypt4 link" "info"
             fi
+        else
+            decrypt_rc=$?
         fi
         if [ "$download_ok" -ne 1 ]; then
-            log "Happ crypt4 subscription for section '$section' could not be decrypted" "error"
+            if [ "$decrypt_rc" -eq 3 ]; then
+                log "Happ crypt4 subscription for section '$section' needs openssl, base64, sha256sum and od; install openssl-util" "error"
+            else
+                log "Happ crypt4 subscription for section '$section' could not be decrypted or validated" "error"
+            fi
             rm -f "$tmpfile" "$fallback_tmp" "$candidates_file"
             return 13
         fi
         ;;
     crypt5)
         log "Happ crypt5 subscription for section '$section' is not decrypted: it needs Happ's RSA client keys, which this build does not ship" "error"
+        rm -f "$tmpfile" "$candidates_file"
+        return 13
+        ;;
+    crypt2 | crypt3 | crypt)
+        log "Happ $(happ_link_kind "$subscription_url") subscription for section '$section' uses an unsupported encryption format" "error"
         rm -f "$tmpfile" "$candidates_file"
         return 13
         ;;
@@ -930,12 +999,18 @@ download_subscription_into_cache() {
         # Decompress in place before validate/normalize so every consumer sees
         # text. Best-effort: a plain-text body is left untouched.
         maybe_gunzip_subscription_file "$tmpfile"
-        # A panel may answer over HTTPS with a single crypt4 line instead of the list.
-        if [ "$(happ_link_kind "$(head -n 1 "$tmpfile" 2> /dev/null)")" = "crypt4" ]; then
-            if happ_decrypt_crypt4 "$(head -n 1 "$tmpfile")" "$fallback_tmp" "${SUBSCRIPTION_HWID:-}"; then
-                mv -f "$fallback_tmp" "$tmpfile"
+        if [ "$(happ_body_kind "$tmpfile")" = crypt4 ]; then
+            if happ_decrypt_crypt4 - "$fallback_tmp" "${SUBSCRIPTION_HWID:-}" "$tmpfile" &&
+                mv -f "$fallback_tmp" "$tmpfile"; then
+                :
             else
-                log "Subscription body for section '$section' is Happ crypt4 and did not decrypt with User-Agent '$effective_user_agent'; trying next candidate" "warn"
+                decrypt_rc=$?
+                if [ "$decrypt_rc" -eq 3 ]; then
+                    log "Happ crypt4 body for section '$section' needs local crypto tools (install openssl-util) and temporary storage" "error"
+                else
+                    log "Subscription body for section '$section' is Happ crypt4 and did not decrypt with User-Agent '$effective_user_agent'; trying next candidate" "warn"
+                fi
+                rm -f "$fallback_tmp"
                 continue
             fi
         fi
@@ -978,33 +1053,35 @@ download_subscription_into_cache() {
 
     # Panels answer a sing-box client with the nodes their sing-box template can express and an
     # Xray client with the whole list (xhttp, hysteria2, chains). The first UA that gave a valid
-    # body won above, so ask once more as an Xray client and keep the fuller list.
-    case " $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in
-    *" $winning_user_agent "*) ;;
-    *)
-        if [ -z "$configured_user_agent" ] && [ "$subscription_format_preference" = "auto" ]; then
-            if [ -f "$probed_marker" ] && find "$probed_marker" -mmin -1440 -print 2>/dev/null | grep -q .; then
-                log "Skipping the Xray subscription probe for section '$section': the previous result is still fresh" "debug"
+    # body won above, so ask once more as an Xray client and keep the fuller list. An Xray client
+    # that won is cached and goes first next time (no second request); when the Xray answer was no
+    # fuller, that is remembered for SUBSCRIPTION_XRAY_PROBE_TTL_MINUTES.
+    case "$subscription_kind: $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in
+    plain:*" $winning_user_agent "*) ;;
+    plain:*)
+        probed_marker="${user_agent_cache_path}.probed"
+        if [ -z "$configured_user_agent" ] && [ "$subscription_format_preference" = "auto" ] &&
+            [ -z "$(find "$probed_marker" -mmin "-$SUBSCRIPTION_XRAY_PROBE_TTL_MINUTES" 2>/dev/null)" ]; then
+            best_count="$(subscription_proxy_count "$tmpfile")"
+            alt_tmpfile="${tmpfile}.alt"
+            # the first Xray client only: one more request, one more body in the temporary folder
+            alt_user_agent="${SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES%% *}"
+            if fetch_subscription_candidate "$section" "$subscription_url" "$alt_tmpfile" "$service_proxy_address" "$alt_user_agent" "$subscription_insecure"; then
+                alt_count="$(subscription_proxy_count "$alt_tmpfile")"
+                if [ "$alt_count" -gt "$best_count" ]; then
+                    log "Subscription for section '$section' has $alt_count nodes with User-Agent '$alt_user_agent' against $best_count with '$winning_user_agent'; using the fuller list" "info"
+                    mv -f "$alt_tmpfile" "$tmpfile"
+                    winning_user_agent="$alt_user_agent"
+                    rm -f "$probed_marker"
+                else
+                    # Remember "not fuller" only. A refusal or a timeout must not
+                    # turn the probe off for a day.
+                    : > "$probed_marker" 2>/dev/null
+                fi
             else
-                best_count="$(subscription_proxy_count "$tmpfile")"
-                alt_tmpfile="${tmpfile}.alt"
-                for alt_user_agent in $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES; do
-                    fetch_subscription_candidate "$section" "$subscription_url" "$alt_tmpfile" "$service_proxy_address" "$alt_user_agent" "$subscription_insecure" || break
-                    alt_count="$(subscription_proxy_count "$alt_tmpfile")"
-                    if [ "$alt_count" -gt "$best_count" ]; then
-                        log "Subscription for section '$section' has $alt_count nodes with User-Agent '$alt_user_agent' against $best_count with '$winning_user_agent'; using the fuller list" "info"
-                        mv -f "$alt_tmpfile" "$tmpfile"
-                        winning_user_agent="$alt_user_agent"
-                        rm -f "$probed_marker"
-                    else
-                        # Remember "not fuller" only. A refusal or a timeout must not
-                        # turn the probe off for a day.
-                        : > "$probed_marker" 2>/dev/null
-                    fi
-                    break
-                done
-                rm -f "$alt_tmpfile"
+                log "Section '$section': the panel gave no usable list to User-Agent '$alt_user_agent'; keeping the one of '$winning_user_agent'" "debug"
             fi
+            rm -f "$alt_tmpfile"
         fi
         ;;
     esac
@@ -1019,9 +1096,15 @@ download_subscription_into_cache() {
         fi
     fi
 
-    # Traffic / expiry reported by the panel (best effort, never fails the refresh).
-    subscription_refresh_info "$section" "$subscription_url" "$urlhash" "$winning_user_agent" \
-        "$service_proxy_address" "$subscription_insecure"
+    # Embedded Happ links are not hosts and have no remote metadata endpoint.
+    # Traffic / expiry for regular remote subscriptions is best effort.
+    case "$(happ_link_kind "$subscription_url")" in
+    crypt4 | crypt5 | crypt2 | crypt3 | crypt) : ;;
+    *)
+        subscription_refresh_info "$section" "$subscription_url" "$urlhash" "$winning_user_agent" \
+            "$service_proxy_address" "$subscription_insecure"
+        ;;
+    esac
 
     rejected_cache_path="$(get_subscription_rejected_cache_path "$section" "$urlhash")"
     tmp_hash="$(md5sum "$tmpfile" 2>/dev/null | awk '{print $1}')"
@@ -1090,7 +1173,14 @@ prepare_subscription_cache_for_startup() {
     config_get proxy_config_type "$section" "proxy_config_type"
     [ "$proxy_config_type" = "subscription" ] || return 0
 
-    ensure_subscription_cache_dir || true
+    if ! ensure_subscription_cache_dir; then
+        # Another process is clearing/redownloading the cache while holding the
+        # update lock. Do not build a new sing-box config from the temporarily
+        # empty directory; let that operation finish and retry on the next pass.
+        log "Subscription cache recovery is locked by an update; postponing section '$section' apply" "warn"
+        subscription_startup_blocked=1
+        return 0
+    fi
     migrate_subscription_cache_from_tmp
     # Reap any stale legacy bare-"${section}.<ext>" cache so it can never be read
     # again (we always hash now).
@@ -1510,9 +1600,19 @@ start_main() {
     # reboot: wipe it before this start downloads anything of its own.
     subscription_downloads_clean
     ensure_subscription_cache_dir
-    migrate_subscription_cache_from_tmp
-
-    prepare_subscription_caches_for_startup
+    case "$?" in
+        0)
+            migrate_subscription_cache_from_tmp
+            prepare_subscription_caches_for_startup
+            ;;
+        3)
+            subscription_startup_blocked=1
+            ;;
+        *)
+            log "Subscription cache recovery failed during startup" "error"
+            return 1
+            ;;
+    esac
     if [ "$subscription_startup_blocked" -ne 0 ]; then
         log "NetShift startup continues with temporary blocked subscription outbounds until sources become reachable" "warn"
     fi
@@ -2020,7 +2120,8 @@ monitor_sing_box() {
             # restart of the service: the configuration is read anew before every look.
             config_load "$NETSHIFT_CONFIG"
             # Games open and close UPnP ports on their own.
-            nft_sync_dnat_sets
+            config_get_bool dnat_bypass settings dnat_bypass 0
+            [ "$dnat_bypass" -eq 0 ] || nft_sync_dnat_sets
             if [ $((now - priority_last)) -ge "$(priority_check_interval)" ]; then
                 priority_last="$now"
                 priority_check_sections
@@ -2459,13 +2560,15 @@ _nft_mark_fully_routed_ip_handler() {
     case "$ip" in
     *:*)
         if netshift_ipv6_enabled; then
-            nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip6 saddr "$ip" meta mark set "$NFT_FAKEIP_MARK" counter
             NFT_FULLY_ROUTED_V6="${NFT_FULLY_ROUTED_V6:+$NFT_FULLY_ROUTED_V6, }$ip"
+            [ "${NFT_FULLY_ROUTED_COLLECT_ONLY:-0}" = 1 ] && return 0
+            nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip6 saddr "$ip" meta mark set "$NFT_FAKEIP_MARK" counter
         fi
         ;;
     *)
-        nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip saddr "$ip" meta mark set "$NFT_FAKEIP_MARK" counter
         NFT_FULLY_ROUTED_V4="${NFT_FULLY_ROUTED_V4:+$NFT_FULLY_ROUTED_V4, }$ip"
+        [ "${NFT_FULLY_ROUTED_COLLECT_ONLY:-0}" = 1 ] && return 0
+        nft add rule inet "$NFT_TABLE_NAME" mangle iifname "@$NFT_INTERFACE_SET_NAME" ip saddr "$ip" meta mark set "$NFT_FAKEIP_MARK" counter
         ;;
     esac
 }
@@ -2700,31 +2803,46 @@ create_nft_rules() {
     nft add chain inet "$NFT_TABLE_NAME" proxy '{ type filter hook prerouting priority -100; policy accept; }'
 
     nft add rule inet "$NFT_TABLE_NAME" mangle ct status dnat return
-    # Sessions that a LAN host opens itself from a forwarded (port forward or UPnP) port.
-    # Only that source port is returned, and only on a LAN interface. FakeIP and, when
-    # block_doh is on, the DoH resolvers stay marked: an unmarked packet to a FakeIP
-    # address is lost. A fully_routed device is not pulled out of the tunnel — its other
-    # flows are still marked by source; this port has to stay direct or the peer that
-    # connected to the WAN address cannot match the reply.
-    log "Forwarded-port sessions stay direct (port forward, UPnP)"
-    if ! nft_create_dnat_sets "$NFT_TABLE_NAME"; then
-        log "Forwarded-port sets were not created; those sessions stay proxied" "error"
+    # Allow explicitly opted-in LAN source address/port pairs to stay direct.
+    # Fully routed devices, FakeIP and blocked DoH destinations retain priority.
+    local dnat_bypass dnat_block_doh dnat_doh4="" dnat_rc=0
+    config_get_bool dnat_bypass settings dnat_bypass 0
+    if [ "$dnat_bypass" -eq 1 ]; then
+        if nft_create_dnat_sets "$NFT_TABLE_NAME"; then
+            NFT_FULLY_ROUTED_COLLECT_ONLY=1
+            NFT_FULLY_ROUTED_V4=""
+            NFT_FULLY_ROUTED_V6=""
+            foreach_active_section _nft_mark_fully_routed_ips_for_section section
+            config_get_bool dnat_block_doh settings block_doh 0
+            if [ "$dnat_block_doh" -eq 1 ]; then
+                # shellcheck disable=SC2086
+                dnat_doh4="$(echo $DOH_BLOCK_IPV4_CIDRS | tr ' ' ',' | sed 's/,/, /g')"
+            fi
+            local proto dnat_set
+            for proto in tcp udp; do
+                case "$proto" in
+                    tcp) dnat_set="$NFT_DNAT_TCP_SET_NAME" ;;
+                    udp) dnat_set="$NFT_DNAT_UDP_SET_NAME" ;;
+                esac
+                set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . "$proto" sport "@$dnat_set" \
+                    ip daddr != "$SB_FAKEIP_INET4_RANGE"
+                [ -z "$NFT_FULLY_ROUTED_V4" ] || set -- "$@" ip saddr != "{ $NFT_FULLY_ROUTED_V4 }"
+                [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
+                nft add rule inet "$NFT_TABLE_NAME" mangle "$@" counter return || dnat_rc=1
+            done
+            # Later port rules must see the regular whole-device routing state.
+            NFT_FULLY_ROUTED_COLLECT_ONLY=0
+            NFT_FULLY_ROUTED_V4=""
+            NFT_FULLY_ROUTED_V6=""
+            if [ "$dnat_rc" -ne 0 ] || ! nft_sync_dnat_sets force; then
+                log "Could not enable forwarded-port bypass" "error"
+            else
+                log "Forwarded-port bypass enabled: matching LAN source ports can use the WAN directly" "warn"
+            fi
+        else
+            log "Forwarded-port sets were not created; those sessions stay proxied" "error"
+        fi
     fi
-    local dnat_block_doh dnat_doh4=""
-    config_get_bool dnat_block_doh "settings" "block_doh" 0
-    if [ "$dnat_block_doh" -eq 1 ]; then
-        # shellcheck disable=SC2086
-        dnat_doh4="$(echo $DOH_BLOCK_IPV4_CIDRS | tr ' ' ',' | sed 's/,/, /g')"
-    fi
-    set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . tcp sport "@$NFT_DNAT_TCP_SET_NAME" \
-        ip daddr != "$SB_FAKEIP_INET4_RANGE"
-    [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
-    nft add rule inet "$NFT_TABLE_NAME" mangle "$@" return
-    set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . udp sport "@$NFT_DNAT_UDP_SET_NAME" \
-        ip daddr != "$SB_FAKEIP_INET4_RANGE"
-    [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
-    nft add rule inet "$NFT_TABLE_NAME" mangle "$@" return
-    nft_sync_dnat_sets force || log "Could not fill forwarded-port sets" "error"
     # A packet to an address of the router itself (its external IP or DDNS name, reached from the
     # LAN) is not for the tunnel: with a global proxy, or a device that is fully routed, it would
     # be marked, taken by tproxy and lost, and a server on the router (VPN, web interface) would
@@ -3036,8 +3154,9 @@ dnsmasq_restore() {
 }
 
 add_cron_job() {
-    ## Future: make a check so that it doesn't recreate many times
-    local community_lists remote_domain_lists remote_subnet_lists update_interval
+    local section="$1"
+    local community_lists remote_domain_lists remote_subnet_lists update_interval cron_job current_crontab
+    local list_job_pattern='^.* /usr/bin/netshift list_update$'
     config_get community_lists "$section" "community_lists"
     config_get remote_domain_lists "$section" "remote_domain_lists"
     config_get remote_subnet_lists "$section" "remote_subnet_lists"
@@ -3068,12 +3187,16 @@ add_cron_job() {
     if [ -n "$community_lists" ] ||
         [ -n "$remote_domain_lists" ] ||
         [ -n "$remote_subnet_lists" ]; then
-        remove_cron_job
-        crontab -l | {
-            cat
-            echo "$cron_job"
-        } | crontab -
-        log "The cron job has been created: $cron_job"
+        current_crontab="$(crontab -l 2>/dev/null)"
+        [ "$(printf '%s\n' "$current_crontab" | grep "$list_job_pattern")" = "$cron_job" ] && return 0
+        if {
+            [ -z "$current_crontab" ] || printf '%s\n' "$current_crontab" | grep -v "$list_job_pattern"
+            printf '%s\n' "$cron_job"
+        } | crontab -; then
+            log "The cron job has been created: $cron_job"
+        else
+            log "Could not write the list update cron job" "error"
+        fi
     fi
 }
 
@@ -3144,11 +3267,46 @@ check_jitter_percent() {
 
 # Stable per router, so two routers do not refresh in the same minute.
 jitter_device_salt() {
-    local mac
+    local identity identity_file id_file tmp
 
-    mac="$(cat /sys/class/net/br-lan/address 2> /dev/null)"
-    [ -n "$mac" ] || mac="$(hostname 2> /dev/null)"
-    printf '%s' "${mac:-netshift}"
+    identity_file="${NETSHIFT_MACHINE_ID_FILE:-/etc/machine-id}"
+    identity="$(cat "$identity_file" 2> /dev/null)"
+    if [ -z "$identity" ]; then
+        identity="$(uci -q get network.lan.macaddr 2> /dev/null)"
+    fi
+    [ -n "$identity" ] && { printf '%s' "$identity"; return 0; }
+
+    id_file="${NETSHIFT_JITTER_ID_FILE:-/etc/netshift/jitter-id}"
+    if [ -s "$id_file" ]; then
+        IFS= read -r identity < "$id_file"
+        [ -n "$identity" ] && { printf '%s' "$identity"; return 0; }
+    fi
+
+    # Persist a per-router random identity. A hostname fallback is not unique
+    # across factory-reset routers and br-lan can change after network setup.
+    identity="$(dd if=/dev/urandom bs=24 count=1 2>/dev/null | base64 | tr -d '\n=/+')"
+    [ -n "$identity" ] || return 0
+    tmp="${id_file}.tmp.$$"
+    if mkdir -p "${id_file%/*}" 2>/dev/null && (umask 077; printf '%s\n' "$identity" > "$tmp") && mv "$tmp" "$id_file"; then
+        printf '%s' "$identity"
+    else
+        rm -f "$tmp"
+    fi
+}
+
+# URLTest intervals vary by router as well as by section.
+jitter_urltest_interval() {
+    local percent identity
+
+    percent="$(check_jitter_percent)"
+    if [ "$percent" != 0 ]; then
+        identity="$(jitter_device_salt)"
+        if [ -n "$identity" ]; then
+            jitter_duration "$1" "urltest:$identity:$2" "$percent"
+            return
+        fi
+    fi
+    printf '%s' "$1"
 }
 
 # Move a minute by the jitter offset. The hour follows when the minute wraps.
@@ -3186,58 +3344,47 @@ get_subscription_cron_line_for_interval() {
     15 | 25 | 40) ;;
     *) percent=0 ;;
     esac
-    salt="cron:$1:$(jitter_device_salt 2> /dev/null)"
+    offset=0
+    if [ "$percent" != 0 ]; then
+        salt="$(jitter_device_salt 2>/dev/null)"
+        if [ -n "$salt" ]; then
+            if [ "$1" = 1d ]; then
+                offset="$(jitter_offset 60 "cron:$salt:${2:-$SUBSCRIPTION_UPDATE_TIME_DEFAULT}" "$percent")"
+            else
+                # Use the shortest recurrence as the bound for every job. At
+                # -7 the three-hour job starts on the hour; below it the hour
+                # would also have to change. Avoid the list update at :13.
+                offset="$(jitter_offset 30 "cron:$salt" "$percent")"
+                [ "$offset" -lt -7 ] && offset=-7
+                case "$offset" in
+                -4) offset=-3 ;;
+                6) offset=5 ;;
+                esac
+            fi
+        fi
+    fi
 
     case "$1" in
     "30m")
-        if [ "$percent" = "0" ]; then
-            echo "*/30 * * * * /usr/bin/netshift subscription_update 30m"
+        cron_minute=$(((offset + 60) % 60))
+        if [ "$offset" -eq 0 ]; then
+            cron_minute='*/30'
         else
-            offset="$(jitter_offset 30 "$salt" "$percent")"
-            cron_minute=$(((0 + offset) % 60))
-            [ "$cron_minute" -lt 0 ] && cron_minute=$((cron_minute + 60))
-            echo "$cron_minute,$(((cron_minute + 30) % 60)) * * * * /usr/bin/netshift subscription_update 30m"
+            cron_minute="$cron_minute,$(((cron_minute + 30) % 60))"
         fi
+        echo "$cron_minute * * * * /usr/bin/netshift subscription_update 30m"
         ;;
     "1h")
-        if [ "$percent" = "0" ]; then
-            echo "17 * * * * /usr/bin/netshift subscription_update 1h"
-        else
-            offset="$(jitter_offset 60 "$salt" "$percent")"
-            # shellcheck disable=SC2086
-            set -- $(jitter_shift_clock 17 0 "$offset")
-            echo "$1 $2 * * * /usr/bin/netshift subscription_update 1h"
-        fi
+        echo "$((17 + offset)) * * * * /usr/bin/netshift subscription_update 1h"
         ;;
     "3h")
-        if [ "$percent" = "0" ]; then
-            echo "7 */3 * * * /usr/bin/netshift subscription_update 3h"
-        else
-            offset="$(jitter_offset 60 "$salt" "$percent")"
-            # shellcheck disable=SC2086
-            set -- $(jitter_shift_clock 7 0 "$offset")
-            echo "$1 $2 */3 * * /usr/bin/netshift subscription_update 3h"
-        fi
+        echo "$((7 + offset)) */3 * * * /usr/bin/netshift subscription_update 3h"
         ;;
     "6h")
-        if [ "$percent" = "0" ]; then
-            echo "24 */6 * * * /usr/bin/netshift subscription_update 6h"
-        else
-            offset="$(jitter_offset 60 "$salt" "$percent")"
-            # shellcheck disable=SC2086
-            set -- $(jitter_shift_clock 24 0 "$offset")
-            echo "$1 $2 */6 * * /usr/bin/netshift subscription_update 6h"
-        fi
+        echo "$((24 + offset)) */6 * * * /usr/bin/netshift subscription_update 6h"
         ;;
     "12h")
-        if [ "$percent" = "0" ]; then
-            echo "40 */12 * * * /usr/bin/netshift subscription_update 12h"
-        else
-            offset="$(jitter_offset 60 "$salt" "$percent")"
-            # shellcheck disable=SC2086
-            set -- $(jitter_shift_clock 40 0 "$offset")
-            echo "$1 $2 */12 * * /usr/bin/netshift subscription_update 12h"
-        fi
+        echo "$((40 + offset)) */12 * * * /usr/bin/netshift subscription_update 12h"
         ;;
     "1d")
         # Optional $2: HH:MM to run at (default SUBSCRIPTION_UPDATE_TIME_DEFAULT).
@@ -3251,7 +3398,6 @@ get_subscription_cron_line_for_interval() {
         cron_minute="${cron_time##*:}"
         cron_minute="${cron_minute#0}"
         if [ "$percent" != "0" ]; then
-            offset="$(jitter_offset 60 "$salt:$cron_time" "$percent")"
             # shellcheck disable=SC2086
             set -- $(jitter_shift_clock "${cron_minute:-0}" "${cron_hour:-0}" "$offset")
             cron_minute="$1"
@@ -3319,12 +3465,18 @@ _collect_subscription_update_interval() {
 # legacy single job (`/usr/bin/netshift subscription_update`, no interval) that
 # an upgrade leaves in crontab and that used to drive every section.
 sync_subscription_cron_jobs() {
-    local subscription_job cron_job
+    local subscription_job cron_job current_crontab desired_crontab
 
     SUBSCRIPTION_UPDATE_INTERVALS=""
     foreach_active_section _collect_subscription_update_interval "section"
 
-    (crontab -l | grep -v "/usr/bin/netshift subscription_update") | crontab -
+    current_crontab="$(mktemp "${TMPDIR:-/tmp}/netshift-crontab-current.XXXXXX")" || return 1
+    desired_crontab="$(mktemp "${TMPDIR:-/tmp}/netshift-crontab-desired.XXXXXX")" || {
+        rm -f "$current_crontab"
+        return 1
+    }
+    crontab -l > "$current_crontab" 2>/dev/null || :
+    grep -v "/usr/bin/netshift subscription_update" "$current_crontab" > "$desired_crontab" || :
 
     # Sorted and deduplicated: sections sharing an interval share one job, and
     # the resulting crontab does not depend on the order the sections happen to
@@ -3336,12 +3488,19 @@ sync_subscription_cron_jobs() {
         *) cron_job="$(get_subscription_cron_line_for_interval "$subscription_job")" ;;
         esac
 
-        crontab -l | {
-            cat
-            echo "$cron_job"
-        } | crontab -
-        log "The subscription cron job has been created: $cron_job"
+        printf '%s\n' "$cron_job" >> "$desired_crontab"
     done
+
+    # Do not rewrite the persistent crontab on every apply when its contents
+    # are already current. Some OpenWrt overlays are flash-backed.
+    if ! cmp -s "$current_crontab" "$desired_crontab"; then
+        if crontab - < "$desired_crontab"; then
+            log "Updated the subscription cron jobs"
+        else
+            log "Could not write the subscription cron jobs" "error"
+        fi
+    fi
+    rm -f "$current_crontab" "$desired_crontab"
 
     warn_daily_subscription_time_collisions
 }
@@ -3358,7 +3517,7 @@ cron_number() {
 }
 
 # True when a cron field (minute or hour) fires at the given number: "*", "*/N",
-# or that exact number (leading zeros allowed). Anything else (lists, ranges)
+# an exact number or a comma-separated list. Anything else (e.g. ranges)
 # counts as a match, so the collision warning errs on the side of speaking up.
 # $2 has no leading zero.
 cron_field_matches() {
@@ -3376,6 +3535,10 @@ cron_field_matches() {
         step="$(cron_number "$step")"
         [ "$step" -eq 0 ] && return 0
         [ $((value % step)) -eq 0 ]
+        ;;
+    *,*)
+        cron_field_matches "${field%%,*}" "$value" ||
+            cron_field_matches "${field#*,}" "$value"
         ;;
     *[!0-9]*) return 0 ;;
     *) [ "$(cron_number "$field")" = "$value" ] ;;
@@ -3425,7 +3588,7 @@ suggest_free_daily_minute() {
 # update_interval is configured) are covered; the day-of-month field is ignored,
 # so the 3d list_update job can warn on a day it does not run.
 warn_daily_subscription_time_collisions() {
-    local subscription_job daily_time daily_hour daily_minute job_minute job_hour job_command job_name free_minute hint
+    local subscription_job daily_time daily_hour daily_minute shifted_cron job_minute job_hour job_command job_name free_minute hint
 
     for subscription_job in $(printf '%s\n' $SUBSCRIPTION_UPDATE_INTERVALS | sort -u); do
         case "$subscription_job" in
@@ -3434,13 +3597,12 @@ warn_daily_subscription_time_collisions() {
         esac
 
         daily_time="${subscription_job#*@}"
-        # No leading zeros: $((08)) is an octal error in ash.
-        daily_hour="${daily_time%%:*}"
-        daily_hour="${daily_hour#0}"
-        daily_hour="${daily_hour:-0}"
-        daily_minute="${daily_time##*:}"
-        daily_minute="${daily_minute#0}"
-        daily_minute="${daily_minute:-0}"
+        # Compare against the actual jittered cron time, including a shift
+        # across midnight. The command argument still carries the user value.
+        shifted_cron="$(get_subscription_cron_line_for_interval 1d "$daily_time")" || continue
+        daily_minute="${shifted_cron%% *}"
+        shifted_cron="${shifted_cron#* }"
+        daily_hour="${shifted_cron%% *}"
 
         crontab -l | grep -E "/usr/bin/netshift (list_update|subscription_update)" | {
             while read -r job_minute job_hour _ _ _ job_command; do
@@ -3908,6 +4070,10 @@ subscription_update_unlocked() {
         done < "$urls_tmp"
         rm -f "$urls_tmp"
 
+        if [ "${SUBSCRIPTION_CLEAR_IN_PROGRESS:-0}" = 1 ] && [ "$feed_failed_count" -gt 0 ]; then
+            SUBSCRIPTION_CLEAR_FAILED_FEEDS=1
+        fi
+
         if [ "$section_changed" -eq 1 ]; then
             updated_sections=$((updated_sections + 1))
             if [ "$feed_failed_count" -gt 0 ]; then
@@ -3953,6 +4119,17 @@ subscription_update_unlocked() {
     : > "$SUBSCRIPTION_PENDING_APPLY_FLAG"
 
     foreach_active_section _update_subscription_for_section "section"
+
+    # A partial reset keeps the previous bodies for feeds that did not refresh.
+    # Restore them before generating sing-box config so those feeds stay usable.
+    if [ "${SUBSCRIPTION_CLEAR_FAILED_FEEDS:-0}" = 1 ] &&
+        [ -n "${SUBSCRIPTION_CLEAR_BACKUP_DIR:-}" ] && [ -d "$SUBSCRIPTION_CLEAR_BACKUP_DIR" ]; then
+        if ! restore_subscription_clear_backup "$SUBSCRIPTION_CLEAR_BACKUP_DIR"; then
+            log "Failed to restore missing cache files before applying the subscription update" "error"
+            return 1
+        fi
+        pending_apply=1
+    fi
 
     if [ "$updated_sections" -eq 0 ] && [ "$pending_apply" -eq 0 ]; then
         rm -f "$SUBSCRIPTION_PENDING_APPLY_FLAG"
@@ -4164,6 +4341,7 @@ subscription_update_lock_refused() {
 # SUBSCRIPTION_UPDATE_LOCK_FAILED means the lock itself is broken.
 subscription_update() {
     local update_rc
+    local SUBSCRIPTION_CACHE_RECOVERY_SKIP=0
 
     subscription_update_lock_acquire "${SUBSCRIPTION_UPDATE_LOCK_MODE:-wait}"
     update_rc=$?
@@ -4172,6 +4350,11 @@ subscription_update() {
         return $?
     fi
 
+    if ! recover_interrupted_subscription_clear locked; then
+        subscription_update_lock_release
+        return 1
+    fi
+    SUBSCRIPTION_CACHE_RECOVERY_SKIP=1
     subscription_update_unlocked "$@"
     update_rc=$?
 
@@ -4325,7 +4508,9 @@ subscription_update_feed_worker() {
 # directory before `rm -f "$SUBSCRIPTION_CACHE_FOLDER"/*`, and only ever remove the
 # directory CONTENTS — never `rm -rf` the directory itself.
 subscription_clear_cache_and_redownload() {
-    local has_subscription removed cache_file update_rc
+    local has_subscription removed cache_file update_rc backup_dir restore_failed
+    local SUBSCRIPTION_CLEAR_IN_PROGRESS=0 SUBSCRIPTION_CLEAR_FAILED_FEEDS=0 SUBSCRIPTION_CACHE_RECOVERY_SKIP=0
+    local SUBSCRIPTION_CLEAR_BACKUP_DIR=""
 
     # The wipe and the redownload are one update: a running update must not
     # have its cache deleted under it, and nothing may start between the two.
@@ -4337,6 +4522,13 @@ subscription_clear_cache_and_redownload() {
         subscription_update_worker_result "$update_rc" "" ""
         return "$update_rc"
     fi
+    if ! recover_interrupted_subscription_clear locked; then
+        subscription_update_lock_release
+        echo '{"success":false,"message":"Cannot restore a previously interrupted cache clear"}'
+        return 1
+    fi
+    SUBSCRIPTION_CLEAR_IN_PROGRESS=1
+    SUBSCRIPTION_CACHE_RECOVERY_SKIP=1
 
     # Detect whether any subscription section is configured at all. If none,
     # there is nothing to clear or redownload — succeed gracefully.
@@ -4357,13 +4549,37 @@ subscription_clear_cache_and_redownload() {
     # (non-empty constant AND existing directory) make a wild `rm -f /*`
     # impossible. No error when the directory is empty or missing.
     removed=0
+    backup_dir=""
     if [ -n "$SUBSCRIPTION_CACHE_FOLDER" ] && [ -d "$SUBSCRIPTION_CACHE_FOLDER" ]; then
+        if [ "$has_subscription" -eq 1 ]; then
+            # Keep the backup on the same filesystem so each move is a rename.
+            backup_dir="$(mktemp -d "$SUBSCRIPTION_CACHE_FOLDER/.clear.XXXXXX")" || {
+                subscription_update_lock_release
+                echo '{"success":false,"message":"Cannot preserve subscription cache before clearing"}'
+                return 1
+            }
+        fi
         for cache_file in "$SUBSCRIPTION_CACHE_FOLDER"/*; do
-            [ -e "$cache_file" ] || continue
-            rm -f "$cache_file" 2>/dev/null && removed=$((removed + 1))
+            [ -f "$cache_file" ] || continue
+            if [ -n "$backup_dir" ]; then
+                if ! mv "$cache_file" "$backup_dir/"; then
+                    restore_failed=0
+                    restore_subscription_clear_backup "$backup_dir" || restore_failed=1
+                    subscription_update_lock_release
+                    if [ "$restore_failed" -ne 0 ]; then
+                        jq -nc --arg path "$backup_dir" '{success:false,message:("Cannot preserve subscription cache; some files remain in " + $path)}'
+                        return 1
+                    fi
+                    echo '{"success":false,"message":"Cannot preserve subscription cache before clearing"}'
+                    return 1
+                fi
+            else
+                rm -f "$cache_file" 2>/dev/null || continue
+            fi
+            removed=$((removed + 1))
         done
     fi
-    log "Cleared subscription cache: removed $removed file(s) from '$SUBSCRIPTION_CACHE_FOLDER'" "info"
+    log "Prepared subscription cache reset: $removed file(s) moved or removed from '$SUBSCRIPTION_CACHE_FOLDER'" "info"
 
     if [ "$has_subscription" -eq 0 ]; then
         subscription_update_lock_release
@@ -4373,16 +4589,36 @@ subscription_clear_cache_and_redownload() {
 
     # Reuse the update ENTIRELY for the redownload + re-validate + restart (the
     # lock is already held, hence the unlocked body).
+    SUBSCRIPTION_CLEAR_BACKUP_DIR="$backup_dir"
     subscription_update_unlocked
     update_rc=$?
-    subscription_update_lock_release
+    [ "$SUBSCRIPTION_CLEAR_FAILED_FEEDS" -eq 0 ] || update_rc=1
 
     if [ "$update_rc" -eq 0 ]; then
+        if [ -n "$backup_dir" ] && ! rm -rf "$backup_dir"; then
+            log "Could not remove subscription cache backup after redownload" "error"
+            subscription_update_lock_release
+            echo '{"success":false,"message":"Subscriptions refreshed, but the old cache backup could not be removed"}'
+            return 1
+        fi
+        subscription_update_lock_release
         echo "{\"success\":true,\"message\":\"Cleared $removed subscription cache file(s) and re-downloaded all feeds\"}"
         return 0
     fi
 
-    echo "{\"success\":false,\"message\":\"Cleared $removed subscription cache file(s) but the redownload failed (rc=$update_rc); kept the last working cache\"}"
+    restore_failed=0
+    if [ -n "$backup_dir" ] && [ -d "$backup_dir" ]; then
+        restore_subscription_clear_backup "$backup_dir" || restore_failed=1
+    fi
+    if [ -n "${SUBSCRIPTION_PENDING_APPLY_FLAG:-}" ]; then
+        : > "$SUBSCRIPTION_PENDING_APPLY_FLAG" 2>/dev/null || true
+    fi
+    subscription_update_lock_release
+    if [ "$restore_failed" -ne 0 ]; then
+        jq -nc --arg path "$backup_dir" '{success:false,message:("Redownload failed; some cache files could not be restored and remain in " + $path)}'
+        return 1
+    fi
+    echo "{\"success\":false,\"message\":\"Cleared $removed subscription cache file(s) but one or more feeds failed to refresh (rc=$update_rc); kept new files and restored missing files\"}"
     return "$update_rc"
 }
 
@@ -5056,7 +5292,7 @@ configure_outbound_handler() {
             config_get urltest_proxy_links "$section" "urltest_proxy_links"
             config_get udp_over_tcp "$section" "enable_udp_over_tcp"
             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
+            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
             config_get urltest_tolerance "$section" "urltest_tolerance" 50
             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
 
@@ -5110,7 +5346,7 @@ configure_outbound_handler() {
             config_get urltest_text_links "$section" "urltest_proxy_links_text"
             config_get udp_over_tcp "$section" "enable_udp_over_tcp"
             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
+            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
             config_get urltest_tolerance "$section" "urltest_tolerance" 50
             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
 
@@ -5147,7 +5383,7 @@ configure_outbound_handler() {
                 subscription_outbound_feeds_json
 
             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
+            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
             config_get urltest_tolerance "$section" "urltest_tolerance" 50
             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
             # Grouping mode (task-044): off | country | prefix. The new
@@ -5218,7 +5454,12 @@ configure_outbound_handler() {
             fi
 
             mkdir -p "$TMP_SUBSCRIPTION_FOLDER"
-            ensure_subscription_cache_dir || true
+            if ! ensure_subscription_cache_dir; then
+                log "Subscription cache recovery is busy or failed; section '$section' will remain unavailable until the cache is restored" "warn"
+                mark_section_outbound_unavailable "$section"
+                subscription_startup_blocked=1
+                return 0
+            fi
             migrate_subscription_cache_from_tmp
             # Always hash per URL; reap any stale legacy bare-"${section}.<ext>".
             reap_legacy_subscription_cache_files "$section"
@@ -5664,7 +5905,8 @@ sing_box_configure_dns() {
     # The service domains have a rule of their own, apart from the rule-sets: since sing-box 1.14 a
     # rule-set of several rules (the community list "discord") next to "domain" in one rule is an
     # extra condition that has to match together with it, and neither the domains nor the list match.
-    # The rule above has no condition until a list is added; it is dropped when none is.
+    # The rule above has no condition until a list is added; sing_box_configure_route drops it
+    # (prune_fakeip_dns_rule_without_lists) when none is.
     config=$(sing_box_cm_add_dns_route_rule "$config" "$SB_FAKEIP_DNS_SERVER_TAG" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG")
     config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "rewrite_ttl" "$rewrite_ttl")
     config=$(sing_box_cm_patch_dns_route_rule "$config" "$SB_FAKEIP_SERVICE_DNS_RULE_TAG" "domain" "$service_domains")
@@ -6501,11 +6743,12 @@ sing_box_configure_route() {
     warn_section_rule_overlaps
 }
 
-# The FakeIP rule of the lists carries "rule_set" only. Without a list it has no condition at all
-# and would give EVERY query of the router a FakeIP address: drop it.
+# The FakeIP rule of the lists carries "rule_set" only. Without a list (or with an empty one) it has
+# no condition at all and would give EVERY query of the router a FakeIP address: drop it. Called at the
+# end of sing_box_configure_route, once every section has added its lists.
 prune_fakeip_dns_rule_without_lists() {
     config=$(printf '%s' "$config" | jq -c --arg tag "$SB_FAKEIP_DNS_RULE_TAG" --arg key "$SERVICE_TAG" '
-        .dns.rules |= map(select(((.[$key] // "") != $tag) or (.rule_set != null)))')
+        .dns.rules |= map(select(((.[$key] // "") != $tag) or (((.rule_set // []) | if type == "array" then length else 1 end) > 0)))')
 }
 
 # A DNS section selects its queries by the domain rule-sets of its lists. A section

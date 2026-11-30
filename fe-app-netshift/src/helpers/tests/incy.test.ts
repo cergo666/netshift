@@ -27,12 +27,21 @@ async function seal(text: string): Promise<string> {
   const wire = new Uint8Array(iv.length + body.length);
   wire.set(iv);
   wire.set(body, iv.length);
-  const payload = btoa(String.fromCharCode(...wire))
+  return `incy://crypt1/${toBase64Url(wire)}`;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
+}
 
-  return `incy://crypt1/${payload}`;
+function fromBase64Url(text: string): Uint8Array {
+  const padded = text.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
 describe('decodeIncyLink', () => {
@@ -62,6 +71,30 @@ describe('decodeIncyLink', () => {
 
     expect(decodeIncyLink(flipped.replace('AAEC', 'AQEC'))).toBeNull();
     expect(decodeIncyLink(VECTOR.slice(0, -3))).toBeNull();
+  });
+
+  // a bit flipped in one place only, so that the payload stays what it was and only the
+  // authentication can tell: in the tag (its first, its last byte), in the ciphertext, in the iv
+  it('rejects a single flipped bit anywhere, the tag included', () => {
+    const wire = fromBase64Url(VECTOR.slice('incy://crypt1/'.length));
+    const positions = [
+      0,
+      11,
+      12,
+      wire.length - 17,
+      wire.length - 16,
+      wire.length - 9,
+      wire.length - 1,
+    ];
+
+    for (const position of positions) {
+      const copy = new Uint8Array(wire);
+
+      copy[position] ^= 0x01;
+      expect(decodeIncyLink(`incy://crypt1/${toBase64Url(copy)}`)).toBeNull();
+    }
+
+    expect(decodeIncyLink(VECTOR)).not.toBeNull();
   });
 
   it('rejects what is not an incy link', () => {

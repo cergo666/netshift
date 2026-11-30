@@ -29,7 +29,16 @@ jitter_offset() {
         return 0
     fi
 
-    hex="$(printf '%s' "$salt" | md5sum | cut -c1-8)"
+    hex="$(printf '%s' "$salt" | md5sum 2>/dev/null | cut -c1-8)"
+    case "$hex" in
+    ???????? )
+        case "$hex" in *[!0123456789abcdefABCDEF]*) printf '0\n'; return 0 ;; esac
+        ;;
+    *)
+        printf '0\n'
+        return 0
+        ;;
+    esac
     n=$((0x$hex))
     printf '%s\n' "$((n % (width * 2 + 1) - width))"
 }
@@ -1479,14 +1488,14 @@ get_subscription_user_agent() {
 #   $1 - configured User-Agent (empty for auto mode)
 #   $2 - preferred User-Agent (e.g. the previously cached winner; tried early)
 #   $3 - format preference: "auto" (default) | "xray" | "singbox". Reorders the
-#        auto-mode candidates so the preferred FORMAT's UA is probed first.
-#   $4 - set to 1 to put a cached Xray User-Agent before the default in auto mode.
+#        auto-mode candidates so the preferred FORMAT's UA is probed first; the
 #        probe loop still keeps the first body that yields valid outbounds.
 # Behavior:
 #   - configured non-empty: emit ONLY that value (respect the user's choice;
 #     an explicit UA always outranks the format preference).
 #   - auto/empty/unrecognised: emit "singbox/<ver>", then the preferred one,
 #     then the whitelist (SUBSCRIPTION_USER_AGENT_CANDIDATES) — today's order.
+#     Exception: a preferred (cached) one that is an Xray client comes first.
 #   - xray: emit the Xray-JSON UAs (SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES)
 #     FIRST (outranking the cached winner + default), then "singbox/<ver>",
 #     then the preferred one, then the rest of the whitelist.
@@ -1497,7 +1506,6 @@ build_subscription_user_agent_candidates() {
     local configured_user_agent="${1:-}"
     local preferred_user_agent="${2:-}"
     local format_preference="${3:-}"
-    local prefer_cached_xray="${4:-0}"
     local default_user_agent candidate seen
 
     if [ -n "$configured_user_agent" ]; then
@@ -1511,13 +1519,15 @@ build_subscription_user_agent_candidates() {
     # Order the auto-mode candidate stream by the requested format preference.
     # "xray" front-loads the Xray-JSON-yielding UAs (so they outrank the cached
     # winner and the default); "singbox"/"auto"/empty/unknown keep today's order
-    # (default UA -> cached winner -> whitelist), except when a cached Xray UA
-    # is explicitly promoted by the subscription refresh caller.
+    # (default UA -> cached winner -> whitelist). Any unknown value falls through
     # to the default ordering (forward-compatible).
     if [ "$format_preference" = "xray" ]; then
         # shellcheck disable=SC2086 # word-splitting of the candidate lists is intentional
         set -- $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES "$default_user_agent" "$preferred_user_agent" $SUBSCRIPTION_USER_AGENT_CANDIDATES
-    elif [ "$prefer_cached_xray" = "1" ] && [ -n "$preferred_user_agent" ]; then
+    elif [ "$format_preference" != "singbox" ] && [ -n "$preferred_user_agent" ] &&
+        case " $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in *" $preferred_user_agent "*) true ;; *) false ;; esac; then
+        # The cached winner is an Xray client: the panel gave it the fuller list last time, so it goes
+        # first and the sing-box answer is not asked for at all.
         # shellcheck disable=SC2086 # word-splitting of the candidate list is intentional
         set -- "$preferred_user_agent" "$default_user_agent" $SUBSCRIPTION_USER_AGENT_CANDIDATES
     else
@@ -1624,42 +1634,105 @@ subscription_url_is_http() {
 happ_link_kind() {
     local low
 
-    low=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
+    low=$(printf '%.128s' "$1" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
+    low="${low%%#*}"
     case "$low" in
-    happ://crypt4/* | crypt4/*) printf '%s\n' crypt4 ;;
-    happ://crypt5/* | crypt5/* | happ://crypt3/* | crypt3/* | happ://crypt2/* | crypt2/* | happ://crypt/*) printf '%s\n' crypt5 ;;
+    happ://crypt4 | happ://crypt4/ | happ://crypt4/* | crypt4 | crypt4/ | crypt4/*) printf '%s\n' crypt4 ;;
+    happ://crypt5 | happ://crypt5/ | happ://crypt5/* | crypt5 | crypt5/ | crypt5/*) printf '%s\n' crypt5 ;;
+    happ://crypt3 | happ://crypt3/ | happ://crypt3/* | crypt3 | crypt3/ | crypt3/*) printf '%s\n' crypt3 ;;
+    happ://crypt2 | happ://crypt2/ | happ://crypt2/* | crypt2 | crypt2/ | crypt2/*) printf '%s\n' crypt2 ;;
+    happ://crypt | happ://crypt/ | happ://crypt/* | crypt | crypt/ | crypt/*) printf '%s\n' crypt ;;
     *) printf '%s\n' plain ;;
     esac
 }
 
-_happ_b64_decode() {
-    local payload rem pad
+# Returns the kind from a bounded prefix without loading the downloaded body.
+happ_body_kind() {
+    happ_link_kind "$(head -c 128 "$1")"
+}
 
-    payload=$(printf '%s' "$1" | tr -d ' \t\r\n' | tr '_-' '/+')
-    rem=$((${#payload} % 4))
+_happ_b64_decode() {
+    local encoded="$1" output="$2" size rem pad
+
+    size=$(wc -c < "$encoded" | tr -d ' ')
+    [ "$size" -gt 0 ] && [ "$size" -le 11184812 ] || return 1
+    rem=$((size % 4))
     [ "$rem" -eq 1 ] && return 1
     pad=""
     [ "$rem" -eq 2 ] && pad="=="
     [ "$rem" -eq 3 ] && pad="="
-    printf '%s' "${payload}${pad}" | base64 -d > "$2" 2> /dev/null || return 1
-    [ -s "$2" ]
+    { cat "$encoded"; printf '%s' "$pad"; } | tr '_-' '/+' | base64 -d > "$output" 2> /dev/null || return 1
+    [ -s "$output" ]
 }
 
-# $1 link or one-line payload, $2 destination file, $3 optional HWID.
-# 0 plaintext written, 1 the value is not crypt4, 2 crypt4 that did not open.
-happ_decrypt_crypt4() {
-    local kind payload work raw ivhex key secret plain ok
+_happ_plaintext_looks_like_subscription() {
+    local filepath="$1"
+    local decoded_filepath="$2"
 
-    kind=$(happ_link_kind "$1")
-    [ "$kind" = "crypt4" ] || return 1
-    command -v openssl > /dev/null 2>&1 || return 2
-    command -v base64 > /dev/null 2>&1 || return 2
-    payload=$(printf '%s' "$1" | sed -e 's/^[Hh][Aa][Pp][Pp]:\/\/[Cc][Rr][Yy][Pp][Tt]4\///' -e 's/^[Cc][Rr][Yy][Pp][Tt]4\///')
-    work=$(mktemp -d "${TMPDIR:-/tmp}/netshift-happ.XXXXXX") || return 2
+    if grep -Eq '^[[:space:]]*(vless|vmess|trojan|ss|hysteria2|hy2|tuic|socks5?|http|https)://' "$filepath" 2> /dev/null; then
+        return 0
+    fi
+    if jq -e 'type == "array" or (type == "object" and (.outbounds | type == "array"))' "$filepath" > /dev/null 2>&1; then
+        return 0
+    fi
+    if base64 -d "$filepath" > "$decoded_filepath" 2> /dev/null; then
+        if grep -Eq '^[[:space:]]*(vless|vmess|trojan|ss|hysteria2|hy2|tuic|socks5?|http|https)://' "$decoded_filepath" 2> /dev/null \
+            || jq -e 'type == "array" or (type == "object" and (.outbounds | type == "array"))' "$decoded_filepath" > /dev/null 2>&1; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# $1 link (or "-" for a body at $4), $2 destination file, $3 optional HWID.
+# 0 plaintext written, 1 the value is not crypt4, 2 crypt4 that did not open,
+# 3 a required utility or local temporary storage is unavailable.
+happ_decrypt_crypt4() {
+    local kind input work raw ivhex key secret ok
+
+    if [ "$1" = - ]; then
+        input="$4"
+        kind="$(happ_body_kind "$input")"
+    else
+        [ "${#1}" -le 11184940 ] || return 2
+        kind="$(happ_link_kind "$1")"
+    fi
+    [ "$kind" = crypt4 ] || return 1
+    command -v openssl > /dev/null 2>&1 || return 3
+    command -v base64 > /dev/null 2>&1 || return 3
+    command -v sha256sum > /dev/null 2>&1 || return 3
+    command -v od > /dev/null 2>&1 || return 3
+    work=$(mktemp -d "${TMPDIR:-/tmp}/netshift-happ.XXXXXX") || return 3
+    if [ "$1" != - ]; then
+        input="$work/link"
+        printf '%s\n' "$1" > "$input" || { rm -rf "$work"; return 3; }
+    fi
+
+    # Only a one-line wrapped payload is accepted; its base64 is kept on disk.
+    # A small allowance above the base64 limit is for the scheme and line ending.
+    if [ "$(wc -c < "$input" | tr -d ' ')" -gt 11184940 ] ||
+        ! awk '
+            NR > 1 { exit 1 }
+            {
+                sub(/#.*/, "")
+                gsub(/[[:space:]]/, "")
+                slash = index($0, "/")
+                if (tolower(substr($0, 1, 7)) == "happ://") {
+                    $0 = substr($0, 8)
+                    slash = index($0, "/")
+                }
+                if (!slash || tolower(substr($0, 1, slash - 1)) != "crypt4") exit 1
+                printf "%s", substr($0, slash + 1)
+            }
+        ' "$input" > "$work/encoded"; then
+        rm -rf "$work"
+        return 2
+    fi
+
     ok=1
-    if _happ_b64_decode "$payload" "$work/raw"; then
+    if _happ_b64_decode "$work/encoded" "$work/raw"; then
         raw=$(wc -c < "$work/raw" | tr -d ' ')
-        if [ "$raw" -ge 32 ] && [ $((raw % 16)) -eq 0 ]; then
+        if [ "$raw" -ge 32 ] && [ "$raw" -le 8388608 ] && [ "$((raw % 16))" -eq 0 ]; then
             dd if="$work/raw" of="$work/iv" bs=16 count=1 2> /dev/null
             dd if="$work/raw" of="$work/ct" bs=16 skip=1 2> /dev/null
             ivhex=$(od -An -tx1 "$work/iv" | tr -d ' \n')
@@ -1668,15 +1741,8 @@ happ_decrypt_crypt4() {
                 key=$(printf '%s' "$secret" | sha256sum | awk '{print $1}')
                 [ "${#key}" -eq 64 ] || continue
                 if openssl enc -d -aes-256-cbc -K "$key" -iv "$ivhex" -in "$work/ct" -out "$work/pt" 2> /dev/null \
-                    && [ -s "$work/pt" ]; then
-                    cat "$work/pt" > "$2"
-                    ok=0
-                    break
-                fi
-                if openssl enc -d -aes-128-cbc -K "$(printf '%.32s' "$key")" -iv "$ivhex" -in "$work/ct" -out "$work/pt" 2> /dev/null \
-                    && [ -s "$work/pt" ]; then
-                    cat "$work/pt" > "$2"
-                    ok=0
+                    && _happ_plaintext_looks_like_subscription "$work/pt" "$work/decoded"; then
+                    if cat "$work/pt" > "$2"; then ok=0; else ok=3; fi
                     break
                 fi
             done
@@ -1684,6 +1750,7 @@ happ_decrypt_crypt4() {
     fi
     rm -rf "$work"
     [ "$ok" -eq 0 ] && return 0
+    [ "$ok" -eq 3 ] && return 3
     return 2
 }
 
@@ -1692,10 +1759,6 @@ download_subscription() {
     # into the request line verbatim (checked on OpenWrt 25.12), where a panel
     # would read it as part of the path/token, so it is cut off here.
     local url="${1%%#*}"
-    if ! subscription_url_is_http "$url"; then
-        log "Refusing non-http(s) subscription URL: $(redact_url_for_log "$url")" "warn"
-        return 1
-    fi
     local filepath="$2"
     local http_proxy_address="$3"
     local retries="${4:-3}"
@@ -1703,6 +1766,11 @@ download_subscription() {
     local timeout="${6:-10}"
     local user_agent="${7:-}"
     local insecure="${8:-0}"
+
+    if ! subscription_url_is_http "$url"; then
+        log "Subscription address is not http(s), not fetched: url=$(redact_url_for_log "$url")" "error"
+        return 1
+    fi
 
     local device_os device_model kernel_version hwid
     device_os="${SUBSCRIPTION_DEVICE_OS:-OpenWrt Linux}"
@@ -1803,21 +1871,19 @@ download_subscription() {
 
     rm -f "$tmpfile"
     rm -f "$errfile"
-    log "Subscription download failed after $retries attempts: host=$(url_host_for_log "$url"), url=$(redact_url_for_log "$url")" "error"
+    log "Subscription download failed after $retries attempts: host=$(url_host_for_log "$url"), url=$(redact_url_for_log "$url")" "${SUBSCRIPTION_DOWNLOAD_FAIL_LEVEL:-error}"
     return 1
 }
 
 check_subscription_connectivity() {
     # Same as download_subscription: the #fragment must not reach the server.
     local url="${1%%#*}"
-    if ! subscription_url_is_http "$url"; then
-        log "Refusing connectivity check for non-http(s) subscription URL: $(redact_url_for_log "$url")" "warn"
-        return 1
-    fi
     local http_proxy_address="$2"
     local retries="${3:-3}"
     local wait="${4:-2}"
     local timeout="${5:-5}"
+
+    subscription_url_is_http "$url" || return 1
 
     local user_agents device_os device_model kernel_version hwid
     device_os="${SUBSCRIPTION_DEVICE_OS:-OpenWrt Linux}"
@@ -1900,7 +1966,7 @@ _check_subscription_connectivity_once() {
     return 1
 }
 
-# Proxy outbounds only: groups and the built-in direct/dns/block hops do not count.
+# Number of proxy outbounds (not groups or system ones) in a sing-box subscription file.
 subscription_proxy_count() {
     jq -r '
         [(.outbounds // [])[] | select(
@@ -1929,6 +1995,7 @@ validate_subscription_file() {
     jq -e '
         type == "object" and
         (.outbounds | type == "array") and
+        all(.outbounds[]; type == "object" and (.type | type == "string" and length > 0)) and
         ([.outbounds[] | select(
             .type != "selector" and
             .type != "urltest" and
@@ -2102,6 +2169,8 @@ xray_json_to_uri_lines() {
           # (no vnext/servers), so branch the peer derivation on protocol. Xray 26
           # writes vless/vmess/trojan/shadowsocks the same flat way: address, port and
           # the credentials (id, flow, encryption, password) sit in settings itself.
+          # An outbound that has both a non-empty vnext/servers and a flat address is read
+          # from vnext/servers: the older form wins and the flat fields are ignored.
           | (if $ob.protocol == "hysteria"
              then {address: $ob.settings.address, port: $ob.settings.port}
              else ($ob.settings.vnext[0] // $ob.settings.servers[0]
@@ -2200,10 +2269,17 @@ xray_json_to_uri_lines() {
              + (if $alpn_str != "" then [ kv("alpn"; $alpn_str) ] else [] end)
              | map(select(. != null and . != ""))) as $query
           # Credential: uuid for vless, hysteriaSettings.auth for hysteria,
-          # password for trojan/shadowsocks.
+          # password for trojan, "<method>:<password>" (percent-encoded, as the
+          # ss:// link reader expects) for shadowsocks: a node without a cipher
+          # would be built with an empty one and never come up, so it is dropped.
           | (if $ob.protocol == "vless" then ($user.id // "")
              elif $ob.protocol == "hysteria" then
                ($ss.hysteriaSettings.auth // "")
+             elif $ob.protocol == "shadowsocks" then
+               (($peer.method // $ob.settings.method // "") as $method
+                | ($peer.password // $ob.settings.password // "") as $pass
+                | if $method == "" or $pass == "" then ""
+                  else ($method | @uri) + ":" + ($pass | @uri) end)
              else ($peer.password // $ob.settings.password // "") end) as $cred
           | select($cred != "")
           | ($ob.protocol

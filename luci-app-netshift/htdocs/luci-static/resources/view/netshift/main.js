@@ -1154,7 +1154,7 @@ async function callBaseMethod(method, args = [], command = "/usr/bin/netshift", 
   }
   return {
     success: false,
-    error: ""
+    error: response.stderr || ""
   };
 }
 
@@ -8646,6 +8646,32 @@ async function withTimeout(promise, timeoutMs, operationName, timeoutMessage = _
 
 // src/helpers/executeShellCommand.ts
 var execNoBatch;
+var READ_COMMANDS = /* @__PURE__ */ new Set([
+  "get_status",
+  "get_sing_box_status",
+  "get_core_capabilities",
+  "get_geoip_flags",
+  "get_update_notice",
+  "get_system_info",
+  "get_lan_info",
+  "get_subscription_info",
+  "get_pin_guard_events",
+  "auto_update_status",
+  "check_logs",
+  "show_sing_box_config"
+]);
+var READ_CLASH_COMMANDS = /* @__PURE__ */ new Set([
+  "get_proxies",
+  "get_connections",
+  "get_proxy_latency"
+]);
+function readOnlyCommand(command, args) {
+  if (command !== "/usr/bin/netshift") return command;
+  if (READ_COMMANDS.has(args[0]) || args[0] === "config_snapshot" && args[1] === "list" || args[0] === "clash_api" && READ_CLASH_COMMANDS.has(args[1])) {
+    return "/usr/bin/netshift-read";
+  }
+  return command;
+}
 async function execWithoutBatching(command, args) {
   execNoBatch ?? (execNoBatch = rpc.declare({
     object: "file",
@@ -8665,16 +8691,17 @@ async function executeShellCommand({
   timeout = COMMAND_TIMEOUT,
   nobatch = false
 }) {
+  const executionCommand = readOnlyCommand(command, args);
   try {
     return await withTimeout(
-      nobatch ? execWithoutBatching(command, args) : fs.exec(command, args),
+      nobatch ? execWithoutBatching(executionCommand, args) : fs.exec(executionCommand, args),
       timeout,
       [command, ...args].join(" ")
     );
   } catch (err) {
     const error = err;
     logger.warn("[SHELL]", `[${[command, ...args].join(" ")}]`, error?.message);
-    return { stdout: "", stderr: error?.message, code: 0 };
+    return { stdout: "", stderr: error?.message, code: 1 };
   }
 }
 
@@ -8858,6 +8885,7 @@ function withCountryFlag(name, countryCode) {
 // src/helpers/deviceRouting.ts
 var DEVICE_ROUTE_DEFAULT = "";
 var DEVICE_ROUTE_EXCLUDED = "netshift:excluded";
+var DEVICE_ROUTE_MIXED = "netshift:mixed";
 function toIpList(value) {
   if (Array.isArray(value)) {
     return value.map((item) => String(item).trim()).filter(Boolean);
@@ -8890,6 +8918,22 @@ function setDeviceRoute(state, ip, route) {
     sections[route] = [...sections[route] ?? [], ip];
   }
   return { sections, excluded };
+}
+function getDeviceGroupRoute(state, ips) {
+  if (!ips.length) {
+    return DEVICE_ROUTE_DEFAULT;
+  }
+  const route = getDeviceRoute(state, ips[0]);
+  return ips.every((ip) => getDeviceRoute(state, ip) === route) ? route : DEVICE_ROUTE_MIXED;
+}
+function setDeviceGroupRoute(state, ips, route) {
+  if (route === DEVICE_ROUTE_MIXED) {
+    return state;
+  }
+  return [...new Set(ips)].reduce(
+    (next, ip) => setDeviceRoute(next, ip, route),
+    state
+  );
 }
 function listedDeviceIps(state) {
   const seen = /* @__PURE__ */ new Set();
@@ -9088,6 +9132,34 @@ function connectionAge(start, now) {
 
 // src/helpers/lanDevices.ts
 var EMPTY_LAN_INFO = { subnets: [], staticHosts: [] };
+function groupDeviceAddresses(entries) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const key = entry.mac ? `mac:${entry.mac.toUpperCase()}` : `ip:${entry.ip}`;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, {
+        ...entry,
+        addresses: [entry.ip],
+        offline: !!entry.offline
+      });
+      continue;
+    }
+    if (!group.addresses.includes(entry.ip)) {
+      group.addresses.push(entry.ip);
+    }
+    group.name || (group.name = entry.name);
+    group.offline = group.offline && !!entry.offline;
+  }
+  return [...groups.values()].map((group) => {
+    group.addresses = [
+      ...group.addresses.filter((ip) => ipv4ToNumber(ip) !== null),
+      ...group.addresses.filter((ip) => ipv4ToNumber(ip) === null)
+    ];
+    group.ip = group.addresses[0];
+    return group;
+  });
+}
 function ipv4ToNumber(ip) {
   const parts = ip.split(".");
   if (parts.length !== 4) {
@@ -9150,7 +9222,7 @@ function deviceMatchesQuery(device, query) {
   if (!needle) {
     return true;
   }
-  return [device.name, device.ip, device.mac].some(
+  return [device.name, device.ip, device.mac, ...device.addresses ?? []].some(
     (field) => field.toLowerCase().includes(needle)
   );
 }
@@ -9317,6 +9389,17 @@ function chars(alphabet, length, random) {
 function pick(list, random) {
   return list[Math.floor(random() * list.length)];
 }
+function pickWeighted(list, random) {
+  const total = list.reduce((sum, variant) => sum + variant[2], 0);
+  let left = random() * total;
+  for (const variant of list) {
+    left -= variant[2];
+    if (left < 0) {
+      return variant;
+    }
+  }
+  return list[list.length - 1];
+}
 function uuid(random) {
   const hex = chars(HEX, 32, random);
   return [
@@ -9357,45 +9440,71 @@ var CLIENT_IDENTITY_PROFILES = {
     Android: {
       hwid: happHwid,
       deviceOs: "Android",
-      variants: ["16", "15", "14", "13"].map((version) => [
-        "Happ/4.7.1/Android/{install}",
-        version
-      ]),
+      variants: [
+        ["Happ/4.7.1/Android/{install}", "16", 36],
+        ["Happ/4.7.1/Android/{install}", "14", 11],
+        ["Happ/4.7.1/Android/{install}", "13", 6],
+        ["Happ/4.7.1/Android/{install}", "15", 6],
+        ["Happ/4.7.1/Android/{install}", "17", 5],
+        ["Happ/4.6.0/Android/{install}", "16", 3],
+        ["Happ/4.4.1/Android/{install}", "13", 3],
+        ["Happ/4.4.1/Android/{install}", "16", 3],
+        ["Happ/4.7.1/Android/{install}", "12", 2],
+        ["Happ/4.6.1/Android/{install}", "11", 2],
+        ["Happ/4.8.0/Android/{install}", "16", 2]
+      ],
       models: ANDROID_MODELS
     },
     AndroidTV: {
       hwid: happHwid,
       deviceOs: "AndroidTV",
-      variants: ["14", "12", "11"].map((version) => [
-        "Happ/4.7.1/AndroidTV/{install}",
-        version
-      ]),
+      variants: [
+        ["Happ/4.7.1/AndroidTV/{install}", "14", 5],
+        ["Happ/4.7.1/AndroidTV/{install}", "12", 2]
+      ],
       models: ["MiTV-MOOQ1", "MiTV-AFKR0", "VONTAR H618", "4K PA Google TV"]
     },
     iOS: {
       hwid: happAppleHwid,
       deviceOs: "iOS",
-      variants: ["26.6.2", "26.6.1", "27.0.1"].map((version) => [
-        "Happ/6.1.0/ios/2610091516618",
-        version
-      ]),
+      variants: [
+        ["Happ/4.12.0/ios/2606121423635", "26.6.1", 10],
+        ["Happ/4.12.0/ios/2606121423635", "26.6.2", 5],
+        ["Happ/4.12.0/ios/2606121423635", "27.0.1", 4],
+        ["Happ/4.11.0/ios/2606031854651", "26.6.1", 3],
+        ["Happ/4.12.0/ios/2606121423635", "26.3.1", 2],
+        ["Happ/4.13.0/ios/2606221801679", "26.7.1", 2],
+        ["Happ/4.13.0/ios/2606242343607", "26.6.2", 2],
+        ["Happ/4.13.0/ios/2606221809551", "26.5.2", 2],
+        ["Happ/5.7.0/ios/2609021014649", "26.6.2", 2],
+        ["Happ/6.1.0/ios/2610091516618", "27.0.1", 2],
+        ["Happ/4.12.0/ios/2606121423635", "18.6.2", 2]
+      ],
       models: IPHONE_MODELS
     },
     macOS: {
       hwid: happAppleHwid,
       deviceOs: "macOS",
-      variants: ["27.0.1", "26.6.2", "15.7.9"].map((version) => [
-        "Happ/6.1.0/macos catalyst/2610091518671",
-        version
-      ]),
+      variants: [
+        ["Happ/4.11.0/macos catalyst/2606031851521", "26.0.1", 2],
+        ["Happ/4.7.4/macos catalyst/2604141223521", "15.7.9", 2],
+        ["Happ/6.1.0/macos catalyst/2610091518671", "15.3.1", 1],
+        ["Happ/6.0.0/macos catalyst/2609301458638", "27.0.1", 1],
+        ["Happ/4.13.0/macos catalyst/2606241216557", "27.0.1", 1],
+        ["Happ/4.7.4/macos catalyst/2604141223521", "26.6.2", 1]
+      ],
       models: ["Mac", "MacBook", "iMac"]
     },
     Windows: {
       hwid: uuid,
       deviceOs: "Windows",
-      variants: ["11_10.0.26200", "10_10.0.19045", "11_10.0.26100"].map(
-        (version) => ["Happ/4.5.4/Windows/2610141139602", version]
-      ),
+      variants: [
+        ["Happ/4.5.4/Windows/2610141139602", "10_10.0.19045", 3],
+        ["Happ/4.3.0/Windows/2609151455603", "10_10.0.19045", 3],
+        ["Happ/4.2.1/Windows/2609041405606", "11_10.0.26200", 2],
+        ["Happ/4.3.0/Windows/2609151455503", "11_10.0.26200", 2],
+        ["Happ/4.3.0/Windows/2609151455603", "11_10.0.26100", 2]
+      ],
       models: ["DESKTOP-{host}_x86_64"]
     }
   },
@@ -9403,10 +9512,15 @@ var CLIENT_IDENTITY_PROFILES = {
     Android: {
       hwid: incyHwid,
       deviceOs: "Android",
-      variants: ["16", "15", "14", "13"].map((version) => [
-        "INCY/3.7.9/android Dalvik/2.1.0",
-        version
-      ]),
+      variants: [
+        ["INCY/3.7.9/android Dalvik/2.1.0", "16", 22],
+        ["INCY/3.7.9/android Dalvik/2.1.0", "15", 7],
+        ["INCY/3.7.9/android Dalvik/2.1.0", "14", 6],
+        ["INCY/3.7.9/android Dalvik/2.1.0", "17", 5],
+        ["INCY/3.7.9/android Dalvik/2.1.0", "13", 5],
+        ["INCY/3.7.0/android Dalvik/2.1.0", "13", 4],
+        ["INCY/3.7.0/android Dalvik/2.1.0", "16", 4]
+      ],
       models: [
         "samsung SM-S938B",
         "samsung SM-A546E",
@@ -9419,9 +9533,18 @@ var CLIENT_IDENTITY_PROFILES = {
       hwid: incyHwid,
       deviceOs: "iOS",
       variants: [
-        ["INCY/2.6.4/ios CFNetwork/3896.100.1.2.1 Darwin/27.0.0", "27.0.1"],
-        ["INCY/2.6.4/ios CFNetwork/3860.700.2 Darwin/25.6.0", "26.6.2"],
-        ["INCY/2.6.4/ios CFNetwork/3860.700.2 Darwin/25.6.0", "26.6.1"]
+        ["INCY/2.6.4/ios CFNetwork/3896.100.1.2.1 Darwin/27.0.0", "27.0.1", 13],
+        ["INCY/2.6.4/ios CFNetwork/3860.700.2 Darwin/25.6.0", "26.6.2", 6],
+        ["INCY/2.6.5/ios CFNetwork/3860.700.1 Darwin/25.6.0", "26.6.1", 4],
+        ["INCY/2.6.1/ios CFNetwork/3860.400.51 Darwin/25.3.0", "26.3.1", 4],
+        ["INCY/2.6.3/ios CFNetwork/3860.700.1 Darwin/25.6.0", "26.6.1", 4],
+        ["INCY/2.6.5/ios CFNetwork/3860.700.2 Darwin/25.6.0", "26.6.2", 4],
+        ["INCY/2.6.2/ios CFNetwork/3860.700.2 Darwin/25.6.0", "26.6.2", 3],
+        ["INCY/2.6.3/ios CFNetwork/3860.600.12 Darwin/25.5.0", "26.5", 3],
+        ["INCY/2.6.4/ios CFNetwork/3860.600.12 Darwin/25.5.0", "26.5", 3],
+        ["INCY/2.6.5/ios CFNetwork/3860.400.51 Darwin/25.3.0", "26.3.1", 2],
+        ["INCY/2.6.2/ios CFNetwork/3860.700.1 Darwin/25.6.0", "26.6.1", 2],
+        ["INCY/2.6.4/ios CFNetwork/3826.600.41.2.1 Darwin/24.6.0", "18.7.8", 2]
       ],
       models: IPHONE_MODELS
     },
@@ -9429,21 +9552,28 @@ var CLIENT_IDENTITY_PROFILES = {
       hwid: incyHwid,
       deviceOs: "Mac OS X",
       variants: [
-        ["INCY/3.8.8/mac os x Dalvik/21.0.11+10-LTS", "26.6.2"],
-        ["INCY/3.8.8/mac os x Dalvik/21.0.11+10-LTS", "15.3.1"]
+        ["INCY/3.8.8/mac os x Dalvik/21.0.11+10-LTS", "26.6.2", 2],
+        ["INCY/3.7.2/mac os x Dalvik/21.0.11+10-LTS", "15.3.1", 1]
       ],
       models: ["Mac OS X aarch64"]
     },
     "Windows 11": {
       hwid: incyHwid,
       deviceOs: "Windows 11",
-      variants: [["INCY/3.9.0/windows 11 Dalvik/21.0.12+8-LTS", "10.0"]],
+      variants: [
+        ["INCY/3.9.0/windows 11 Dalvik/21.0.12+8-LTS", "10.0", 1],
+        ["INCY/3.8.6/windows 11 Dalvik/21.0.8+9-LTS", "10.0", 1],
+        ["INCY/3.5.0/windows 11 Dalvik/21.0.8+9-LTS", "10.0", 1]
+      ],
       models: ["Windows 11 amd64"]
     },
     "Windows 10": {
       hwid: incyHwid,
       deviceOs: "Windows 10",
-      variants: [["INCY/3.8.10/windows 10 Dalvik/21.0.12+8-LTS", "10.0"]],
+      variants: [
+        ["INCY/3.8.8/windows 10 Dalvik/21.0.12+8-LTS", "10.0", 2],
+        ["INCY/3.8.10/windows 10 Dalvik/21.0.12+8-LTS", "10.0", 1]
+      ],
       models: ["Windows 10 amd64"]
     }
   }
@@ -9453,7 +9583,7 @@ function generateClientIdentity(app, platform, random = Math.random) {
   if (!profile) {
     return null;
   }
-  const [userAgent, osVersion] = pick(profile.variants, random);
+  const [userAgent, osVersion] = pickWeighted(profile.variants, random);
   return {
     user_agent: fill(userAgent, random),
     hwid: profile.hwid(random),
@@ -9465,6 +9595,7 @@ function generateClientIdentity(app, platform, random = Math.random) {
 
 // src/helpers/incy.ts
 var LINK_PREFIX = "incy://crypt1/";
+var MAX_LINK_LEN = 4096;
 var KEY_HEX = "f6d40ea0c8a8899d7c682d09ba0d4165dfe2b3dd45e6bb3e25cb233cf00c2462";
 var IV_LEN = 12;
 var TAG_LEN = 16;
@@ -9659,9 +9790,21 @@ function utf8(bytes) {
     return null;
   }
 }
+function isPlainHttpUrl(url) {
+  if (!/^https?:\/\/./i.test(url)) {
+    return false;
+  }
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code <= 32 || code === 127) {
+      return false;
+    }
+  }
+  return true;
+}
 function decodeIncyLink(link) {
   const text2 = link.trim();
-  if (!text2.toLowerCase().startsWith(LINK_PREFIX)) {
+  if (!text2.toLowerCase().startsWith(LINK_PREFIX) || text2.length > MAX_LINK_LEN) {
     return null;
   }
   const wire = base64UrlToBytes(
@@ -9682,7 +9825,7 @@ function decodeIncyLink(link) {
   }
   try {
     const parsed = JSON.parse(json);
-    if (typeof parsed.url !== "string" || !parsed.url) {
+    if (typeof parsed.url !== "string" || !isPlainHttpUrl(parsed.url)) {
       return null;
     }
     const url = parsed.url.replace(
@@ -9729,6 +9872,7 @@ return baseclass.extend({
   DEFAULT_DNS_TYPE,
   DEVICE_ROUTE_DEFAULT,
   DEVICE_ROUTE_EXCLUDED,
+  DEVICE_ROUTE_MIXED,
   DIAGNOSTICS_INITIAL_DELAY,
   DIAGNOSTICS_UPDATE_INTERVAL,
   DNS_POOL_PRESETS,
@@ -9785,9 +9929,11 @@ return baseclass.extend({
   getClashUIUrl,
   getClashWsUrl,
   getCoreCapabilities,
+  getDeviceGroupRoute,
   getDeviceRoute,
   getOutdatedComponents,
   getProxyUrlName,
+  groupDeviceAddresses,
   injectGlobalStyles,
   insertIf,
   insertIfObj,
@@ -9824,6 +9970,7 @@ return baseclass.extend({
   recentPinGuardEvents,
   saveDashboardViewPrefs,
   setCoreCapabilities,
+  setDeviceGroupRoute,
   setDeviceRoute,
   shouldRefreshUpdateNotice,
   socket,

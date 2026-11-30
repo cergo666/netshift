@@ -318,10 +318,21 @@ function createSectionContent(section) {
     }
 
     // an INCY link wraps the address of a subscription: it is saved as that address
+    // (the address inside has to pass the same check as a typed one)
     if (main.isIncyLink(value)) {
-      return main.decodeIncyLink(value)
-        ? true
-        : _("This INCY link cannot be read");
+      const link = main.decodeIncyLink(value);
+
+      if (!link) {
+        return _("This INCY link cannot be read");
+      }
+
+      const inner = main.validateUrl(link.url);
+
+      return inner.valid ? true : inner.message;
+    }
+
+    if (/^(?:happ:\/\/)?crypt4\/[A-Za-z0-9+/_-]+=*(?:#.*)?$/i.test(value.trim())) {
+      return true;
     }
 
     const validation = main.validateUrl(value);
@@ -355,6 +366,7 @@ function createSectionContent(section) {
   );
   o.depends({ connection_type: "proxy", proxy_config_type: "subscription" });
   o.rawhtml = true;
+  if (!L.hasViewPermission()) o.render = () => E([]);
   o.cfgvalue = function (section_id) {
     const input = E("input", {
       class: "cbi-input-text",
@@ -857,6 +869,7 @@ function createSectionContent(section) {
   );
   o.rawhtml = true;
   o.depends({ connection_type: "proxy", proxy_config_type: "subscription" });
+  if (!L.hasViewPermission()) o.render = () => E([]);
   o.cfgvalue = function (section_id) {
     const widget = this;
     // not cbi-value-description: themes put a help icon in front of every such line
@@ -1392,6 +1405,7 @@ function createSectionContent(section) {
   ["proxy", "vpn", "exclusion"].forEach((type) =>
     o.depends("connection_type", type),
   );
+  if (!L.hasViewPermission()) o.render = () => E([]);
   o.cfgvalue = function (section_id) {
     const widget = this;
     // not cbi-value-description: themes put a help icon in front of every such line

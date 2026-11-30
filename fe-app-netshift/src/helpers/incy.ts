@@ -12,6 +12,8 @@
 // the text is JSON {"url": ..., "v": 1, "n": <name>}.
 
 const LINK_PREFIX = 'incy://crypt1/';
+// a link is about a hundred characters; anything far longer is not one, and is not worth the time to decrypt
+const MAX_LINK_LEN = 4096;
 const KEY_HEX =
   'f6d40ea0c8a8899d7c682d09ba0d4165dfe2b3dd45e6bb3e25cb233cf00c2462';
 const IV_LEN = 12;
@@ -276,12 +278,33 @@ function utf8(bytes: Uint8Array): string | null {
   }
 }
 
+// http(s) with nothing in it that is a space or a control character (a line break would make
+// one address of two on the router)
+function isPlainHttpUrl(url: string): boolean {
+  if (!/^https?:\/\/./i.test(url)) {
+    return false;
+  }
+
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+
+    if (code <= 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 // The address (and the name, when there is one) inside an incy://crypt1/ link; null when the
 // text is not such a link or does not authenticate.
 export function decodeIncyLink(link: string): IncyLink | null {
   const text = link.trim();
 
-  if (!text.toLowerCase().startsWith(LINK_PREFIX)) {
+  if (
+    !text.toLowerCase().startsWith(LINK_PREFIX) ||
+    text.length > MAX_LINK_LEN
+  ) {
     return null;
   }
 
