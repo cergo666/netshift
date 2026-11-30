@@ -14,7 +14,7 @@ config_snapshot)
 clash_api)
     case "${2:-}" in
     get_proxies | get_connections) [ "$#" -eq 2 ] || exit 1 ;;
-    get_proxy_latency) [ "$#" -ge 3 ] && [ "$#" -le 4 ] || exit 1 ;;
+    get_proxy_latency) [ "$#" -ge 3 ] && [ "$#" -le 5 ] || exit 1 ;;
     *) exit 1 ;;
     esac
     ;;

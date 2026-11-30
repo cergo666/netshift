@@ -18178,14 +18178,17 @@ test_latency_url() {
         config_get() {
             case "$3" in
             latency_test_url) if [ "${LTU_SET:-0}" = 1 ]; then eval "$1=\"\$LTU\""; else eval "$1=\"\${LTU:-$4}\""; fi ;;
+            urltest_testing_url) eval "$1=\"\${SECTION_LTU:-}\"" ;;
             *) eval "$1=\"$4\"" ;;
             esac
         }
         curl() { local a; for a in "$@"; do case "$a" in url=*) echo "{\"$a\":1}" ;; esac; done; }
-        asked() { clash_api get_proxy_latency p | jq -r 'keys[0]'; }
+        asked() { clash_api get_proxy_latency p 5000 "$@" | jq -r 'keys[0]'; }
         LTU=""; echo "latency-default:$(asked)"
         echo "latency-default-silent:$(grep -c 'Invalid latency_test_url' "$LOGF")"
         LTU="https://cp.cloudflare.com/generate_204"; echo "latency-custom:$(asked)"
+        SECTION_LTU="https://probe.example/204"; echo "latency-section:$(asked main)"
+        SECTION_LTU=""; echo "latency-section-empty:$(asked main)"
         : > "$LOGF"
         LTU="not a url"; echo "latency-invalid-falls-back:$(asked)"
         echo "latency-invalid-warned:$(grep -c "^\[warn\] Invalid latency_test_url 'not a url" "$LOGF")"
@@ -18206,6 +18209,8 @@ test_latency_url() {
     }
 
     _ltu_check "latency test: default URL when the setting is absent" 'latency-default:url=https://www.gstatic.com/generate_204'
+    _ltu_check "latency test: the section URL takes precedence" 'latency-section:url=https://probe.example/204'
+    _ltu_check "latency test: an empty section URL uses the global setting" 'latency-section-empty:url=https://cp.cloudflare.com/generate_204'
     _ltu_check "latency test: the default is not reported as invalid" 'latency-default-silent:0'
     _ltu_check "latency test: configured URL is used" 'latency-custom:url=https://cp.cloudflare.com/generate_204'
     _ltu_check "latency test: an invalid URL falls back to the default" 'latency-invalid-falls-back:url=https://www.gstatic.com/generate_204'
@@ -27141,13 +27146,15 @@ test_readonly_acl() {
     expect_line "$out" "the Devices network information is forwarded" 'CALLED:get_lan_info'
     out="$("$work/wrapper" clash_api get_proxies)"
     expect_line "$out" "reading proxies is forwarded" 'CALLED:clash_api get_proxies'
+    out="$("$work/wrapper" clash_api get_proxy_latency group 5000 main)"
+    expect_line "$out" "probing with a section URL is forwarded" 'CALLED:clash_api get_proxy_latency group 5000 main'
     out="$("$work/wrapper" show_sing_box_config)"
     expect_line "$out" "viewing sing-box config is forwarded" 'CALLED:show_sing_box_config'
     printf '#!/bin/sh\nprintf "PATH=%%s TMPDIR=%%s\\n" "$PATH" "${TMPDIR-unset}"\n' > "$work/backend"
     chmod +x "$work/backend"
     out="$(PATH=/tmp/netshift-untrusted TMPDIR=/tmp/netshift-untrusted "$work/wrapper" get_status)"
     expect_line "$out" "read wrapper sanitizes PATH and TMPDIR" 'PATH=/usr/sbin:/usr/bin:/sbin:/bin TMPDIR=unset'
-    for args in 'stop' 'subscription_update' 'component_action_async subscription clear_cache' 'clash_api set_group_proxy a b' 'config_snapshot restore 1' 'get_status extra' 'get_lan_info extra' 'clash_api get_proxies extra' 'clash_api get_proxy_latency group timeout extra'; do
+    for args in 'stop' 'subscription_update' 'component_action_async subscription clear_cache' 'clash_api set_group_proxy a b' 'config_snapshot restore 1' 'get_status extra' 'get_lan_info extra' 'clash_api get_proxies extra' 'clash_api get_proxy_latency group timeout section extra'; do
         # Intentional splitting: each test case is a fixed argument vector.
         # shellcheck disable=SC2086
         if "$work/wrapper" $args > "$work/out" 2>&1; then rc=0; else rc=$?; fi
