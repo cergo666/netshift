@@ -36,6 +36,7 @@ const READ_COMMANDS = new Set([
   'get_update_notice',
   'get_system_info',
   'get_lan_info',
+  'get_community_catalog',
   'get_subscription_info',
   'get_pin_guard_events',
   'auto_update_status',
