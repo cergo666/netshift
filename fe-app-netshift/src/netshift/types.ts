@@ -240,7 +240,8 @@ export namespace NetShift {
   }
 
   export type MethodResponse<T> =
-    MethodSuccessResponse<T> | MethodFailureResponse;
+    | MethodSuccessResponse<T>
+    | MethodFailureResponse;
 
   export interface DnsCheckResult {
     dns_type: 'udp' | 'doh' | 'dot';
