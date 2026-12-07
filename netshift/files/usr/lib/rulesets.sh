@@ -58,15 +58,26 @@ patch_source_ruleset_rules() {
 }
 
 # 0 when the core accepts every pattern of the file (one pattern per line).
+# The probe runs `check` on a minimal config wrapping the patterns, not
+# `rule-set match`: the Xrust core accepts a broken regex in `rule-set match`
+# (it answers "no match" and exits 0), but both cores refuse it at `check`.
 domain_regex_file_is_valid() {
     local file="$1"
-    local probe rc
+    local probe cfg rc
 
     probe="$(mktemp)" || return 1
+    cfg="$(mktemp)" || { rm -f "$probe"; return 1; }
     jq -R -s '{version: 3, rules: [{domain_regex: (split("\n") | map(select(length > 0)))}]}' "$file" > "$probe" 2> /dev/null
-    sing_box_oneshot rule-set match "$probe" "netshift-probe.invalid" > /dev/null 2>&1
+    jq -n --arg p "$probe" '{
+        route: {
+            rule_set: [{tag: "netshift-regex-probe", type: "local", format: "source", path: $p}],
+            rules: [{action: "route", outbound: "direct", rule_set: ["netshift-regex-probe"]}]
+        },
+        outbounds: [{type: "direct", tag: "direct"}]
+    }' > "$cfg" 2> /dev/null
+    sing_box_oneshot check -c "$cfg" > /dev/null 2>&1
     rc=$?
-    rm -f "$probe"
+    rm -f "$probe" "$cfg"
     return "$rc"
 }
 

@@ -12500,6 +12500,21 @@ if [ "\$1" = "version" ]; then
     echo "Tags: with_utls,with_clash_api,with_tailscale"
     exit 0
 fi
+# rule-set match answers the Xrust shape: "[0] match" on a hit, "no match"
+# on a miss (the real core answers a hit for *.example.com only)
+if [ "\$1" = "rule-set" ] && [ "\$2" = "match" ]; then
+    printf '%s\n' "\$*" >> "$work/calls"
+    case "\$*" in *example.com*) echo "[0] match" ;; *) echo "no match" ;; esac
+    exit 0
+fi
+# check refuses a config whose rule-set file carries a broken pattern (the
+# real core refuses a broken regex at check but accepts it in rule-set match)
+if [ "\$1" = "check" ]; then
+    printf '%s\n' "\$*" >> "$work/calls"
+    rs="\$(sed -n 's/.*\"path\": *\"\([^\"]*\)\".*/\1/p' "\$3" | head -n1)"
+    [ -n "\$rs" ] && grep -q 'broken' "\$rs" && exit 1
+    exit 0
+fi
 printf '%s\n' "\$*" >> "$work/calls"
 exit 0
 EOF
@@ -12528,6 +12543,21 @@ EOF
         sing_box_oneshot check -c /dev/null
         echo "oneshot=$(head -n1 "$work/calls" 2>/dev/null)"
 
+        # the rule-set hit probe: the Xrust core prints "[0] match" on a hit
+        # (stock sing-box prints "match rules.[0]: ..." to stderr)
+        printf '%s' '{"version":3,"rules":[{"domain_suffix":["example.com"]}]}' > "$work/rs.json"
+        . "$lib/routecheck.sh"
+        echo "rshit=$(route_check_rule_set_hit "$work/rs.json" source a.example.com > /dev/null 2>&1 && echo yes || echo no)"
+        echo "rsmiss=$(route_check_rule_set_hit "$work/rs.json" source other.net > /dev/null 2>&1 && echo yes || echo no)"
+
+        # the domain-regex validity probe: rule-set match accepts a broken
+        # regex on the Xrust core, so the probe has to go through check
+        printf '%s\n' '^ok[0-9]+\.example\.com$' > "$work/regex-ok.txt"
+        printf '%s\n' '[broken(regex' > "$work/regex-bad.txt"
+        . "$lib/rulesets.sh"
+        echo "regex-ok=$(domain_regex_file_is_valid "$work/regex-ok.txt" > /dev/null 2>&1 && echo accepted || echo rejected)"
+        echo "regex-bad=$(domain_regex_file_is_valid "$work/regex-bad.txt" > /dev/null 2>&1 && echo accepted || echo rejected)"
+
         # the core switcher must not overwrite a manually installed core
         . "$lib/updater.sh"
         echo "installer=$(component_action sing_box install_stable || true)"
@@ -12545,6 +12575,10 @@ EOF
     _xr "the spoof cure is not offered" "spoof=no"
     _xr "the DNS pool is not offered" "pool=no"
     _xr "one-shot runs are routed to xrust" "oneshot=check -c /dev/null"
+    _xr "a rule-set hit answers in the Xrust shape ([0] match)" "rshit=yes"
+    _xr "a rule-set miss is not a hit in the Xrust shape" "rsmiss=no"
+    _xr "a valid regex file passes the check-based probe" "regex-ok=accepted"
+    _xr "a broken regex file is refused (rule-set match alone accepts it)" "regex-bad=rejected"
     expect_line "$out" "the core installer refuses to manage rust-x" 'installer={"success":false,"message":"The experimental Xrust core (rust-x) is installed manually; NetShift'"'"'s core installer does not manage it. Remove rust-x first if you want to switch cores."}'
     rm -rf "$work"
 }
