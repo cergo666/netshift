@@ -18,6 +18,14 @@ export interface CoreCapabilities {
   xhttp: boolean;
   vless_encryption: boolean;
   reality_mlkem: boolean;
+  // The experimental Xrust core (rust-x): it excludes whole protocols
+  // (shadowsocks, vmess, tuic, anytls), knows neither the DNS-rule pool fields
+  // nor the spoof cure, and its FakeIP cache grows in RAM without a bound —
+  // worth a warning line in the UI, whatever the version banner says.
+  xrust: boolean;
+  shadowsocks: boolean;
+  tuic: boolean;
+  anytls: boolean;
 }
 
 export const UNKNOWN_CORE_CAPABILITIES: CoreCapabilities = {
@@ -34,6 +42,10 @@ export const UNKNOWN_CORE_CAPABILITIES: CoreCapabilities = {
   xhttp: true,
   vless_encryption: true,
   reality_mlkem: true,
+  xrust: false,
+  shadowsocks: true,
+  tuic: true,
+  anytls: true,
 };
 
 export function parseCoreCapabilities(input: unknown): CoreCapabilities {
@@ -71,6 +83,10 @@ export function parseCoreCapabilities(input: unknown): CoreCapabilities {
     xhttp: flag('xhttp'),
     vless_encryption: flag('vless_encryption'),
     reality_mlkem: flag('reality_mlkem'),
+    xrust: flag('xrust'),
+    shadowsocks: flag('shadowsocks'),
+    tuic: flag('tuic'),
+    anytls: flag('anytls'),
   };
 }
 

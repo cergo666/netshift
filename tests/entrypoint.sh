@@ -10450,7 +10450,7 @@ fi
 # runs against a loaded config and the resulting crontab is checked.
 eval "$(extract start_main | sed \
     -e 's|/usr/sbin/ntpd|: ntpd|' \
-    -e 's|/etc/init.d/sing-box start|subcron_sing_box_start|' \
+    -e 's|core_start_daemon|subcron_sing_box_start|' \
     -e 's|^    sleep 1$|    :|' \
     -e 's|/var/run/netshift_list_update.pid|$WORK/list_update.pid|')"
 subcron_sing_box_start() { :; }
@@ -12271,6 +12271,14 @@ test_check_server() {
         clash_api() { echo "{\"delay\":$CS_DELAY}"; }
         clash_api_group_now() { echo "$CS_NOW"; }
         curl() { echo "$CS_TCP_TIME"; return 0; }
+        # The live cure trial runs a one-shot core instance: stubbed here (its
+        # plumbing is behavior-tested end to end on a VM), leaving the verdict
+        # logic under test — which cure the trial reports is the scenario.
+        check_server_cure_trial() {
+            TRIAL_TRIED="${CS_TRIAL_TRIED:-false}"
+            TRIAL_HELPED="${CS_TRIAL_HELPED:-false}"
+            TRIAL_CURE="${CS_TRIAL_CURE:-}"
+        }
 
         printf '%s' "$CFG" > /tmp/netshift-cs-config.json
         CS_DELAY=5000
@@ -12283,6 +12291,14 @@ test_check_server() {
         echo "dpi-block-cures-on:$(check_server main)"
         CS_CURE_FRAGMENT=0
         CS_CURE_RECORD=0
+        CS_TRIAL_TRIED=true
+        CS_TRIAL_HELPED=true
+        CS_TRIAL_CURE=record_fragment
+        echo "trial-helped:$(check_server main)"
+        CS_TRIAL_HELPED=false
+        echo "trial-failed:$(check_server main)"
+        CS_TRIAL_TRIED=false
+        CS_TRIAL_HELPED=false
         CS_TCP_TIME="0"
         CS_PTYPE="hysteria2"
         echo "quic-section:$(check_server main)"
@@ -12300,12 +12316,237 @@ test_check_server() {
         fi
     }
     _cs_check "works: a delay answer is the good verdict" "works:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":5000,\"tcp_ok\":false,\"verdict\":\"works\",\"suggestion\":\"none\""
+    _cs_check "works: no cure trial behind a good verdict" "works:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":5000,\"tcp_ok\":false,\"verdict\":\"works\",\"suggestion\":\"none\",\"cure\":{\"fragment\":false,\"record_fragment\":false,\"no_mlkem\":false,\"spoof\":false},\"cure_trial\":{\"tried\":false,\"helped\":false,\"cure\":\"\"}}"
     _cs_check "dpi_block: TCP ok without a delay" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"set cure_fragment=1 or cure_record_fragment=1"
     _cs_check "dpi_block: existing cures change the advice" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"fragment and record_fragment are already on"
+    _cs_check "a trial that helped names its cure as verified" "trial-helped:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"set cure_record_fragment=1 — verified"
+    _cs_check "a trial that helped reports the cure that worked" "\"cure_trial\":{\"tried\":true,\"helped\":true,\"cure\":\"record_fragment\"}"
+    _cs_check "a trial that did not help is reported as such" "trial-failed:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"the ClientHello cures were tried on a live connection and did not help"
     _cs_check "a QUIC section is not TCP-probed" "\"tcp_ok\":false,\"verdict\":\"no_answer\""
     _cs_check "no_answer: the TCP connect fails" "tcp-fail:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":false,\"verdict\":\"no_answer\""
     _cs_check "an unknown section is an error" "unknown-section:{\"error\":\"unknown section\""
     rm -f /tmp/netshift-cs-out-$$
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: check_servers — the background "check every section's server" job
+# ─────────────────────────────────────────────────────────────────
+# Runs the real state machine extracted verbatim from the bin (the collect /
+# save / alive / start / report / worker functions) against a stubbed UCI
+# layer and a stubbed check_server, and asserts the job's contract:
+#   - the worker walks the sections one at a time and rewrites the report
+#     after each (a section whose check answers garbage still gets a line);
+#   - a finished report says running:false / done / message "done";
+#   - `report` with no state file answers the "no check has run yet" shape;
+#   - a state that claims running with a dead worker is purged, not polled
+#     forever;
+#   - `start` refuses to double-start (no second worker is spawned) and
+#     answers "no proxy sections" for an empty configuration without
+#     spawning anything.
+test_check_servers() {
+    header "check_servers job (check every section's server)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$bin" ] || [ ! -r "$lib/helpers.sh" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "check_servers - bin/helpers/jq not found"
+        return
+    fi
+
+    local work="/tmp/netshift-check-servers-$$"
+    local drv="$work/driver.sh"
+    rm -rf "$work"
+    mkdir -p "$work"
+
+    cat > "$drv" << 'DRVEOF'
+#!/bin/sh
+log() { :; }
+
+. "DRV_CONSTANTS"
+. "DRV_HELPERS"
+
+for fn in _check_servers_collect _check_servers_save check_servers_job_alive \
+    check_servers_start check_servers_report check_servers_worker; do
+    eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "DRV_BIN")"
+done
+
+SERVER_CHECK_STATE_FILE="DRV_STATE"
+CASE_SECTIONS=""
+
+config_load() { :; }
+foreach_active_section() {
+    local handler="$1" s
+    for s in $CASE_SECTIONS; do
+        "$handler" "$s"
+    done
+    return 0
+}
+config_get() {
+    case "$3" in
+    connection_type) eval "$1=\"proxy\"" ;;
+    *) eval "$1=\"\${4:-}\"" ;;
+    esac
+    return 0
+}
+# answers per section: one works, one is dpi-blocked, one answers garbage
+check_server() {
+    case "$1" in
+    one) echo '{"section":"one","verdict":"works","delay_ms":50,"suggestion":"none"}' ;;
+    two) echo '{"section":"two","verdict":"dpi_block","tcp_ok":true,"suggestion":"set cure_fragment=1"}' ;;
+    bad) echo 'this is not json' ;;
+    esac
+    return 0
+}
+
+case "${1:-}" in
+worker)
+    printf '%s' '{"running":true,"started_at":1,"updated_at":1,"pid":0,"total":3,"done":0,"results":[],"message":"checking"}' > "$SERVER_CHECK_STATE_FILE"
+    CASE_SECTIONS="one two bad"
+    check_servers_worker
+    echo "state=$(cat "$SERVER_CHECK_STATE_FILE")"
+    ;;
+report-empty)
+    rm -f "$SERVER_CHECK_STATE_FILE"
+    echo "report=$(check_servers_report)"
+    ;;
+report-dead)
+    printf '%s' '{"running":true,"started_at":1,"updated_at":1,"pid":99999999,"total":3,"done":1,"results":[],"message":"checking"}' > "$SERVER_CHECK_STATE_FILE"
+    echo "report=$(check_servers_report)"
+    ;;
+start-running)
+    printf '%s' "{\"running\":true,\"started_at\":1,\"updated_at\":1,\"pid\":$$,\"total\":3,\"done\":1,\"results\":[],\"message\":\"checking\"}" > "$SERVER_CHECK_STATE_FILE"
+    echo "start=$(check_servers_start)"
+    ;;
+start-none)
+    rm -f "$SERVER_CHECK_STATE_FILE"
+    CASE_SECTIONS=""
+    echo "start=$(check_servers_start)"
+    ;;
+esac
+DRVEOF
+    sed -i "s|DRV_CONSTANTS|$lib/constants.sh|g;s|DRV_HELPERS|$lib/helpers.sh|g;s|DRV_BIN|$bin|g;s|DRV_STATE|$work/state.json|g" "$drv"
+
+    local out
+    out="$(
+        sh "$drv" worker
+        sh "$drv" report-empty
+        sh "$drv" report-dead
+        sh "$drv" start-running
+        sh "$drv" start-none
+    )"
+
+    _scs() {
+        if printf '%s\n' "$out" | grep -qF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+        fi
+    }
+    _scs "the worker checks every section and finishes" '"running":false'
+    _scs "the worker counts the finished sections" '"done":3'
+    _scs "the worker reports done" '"message":"done"'
+    _scs "a works verdict lands in the report" '"section":"one","verdict":"works","delay_ms":50'
+    _scs "a dpi_block verdict lands in the report" '"section":"two","verdict":"dpi_block","tcp_ok":true'
+    _scs "a section whose check answers garbage still gets a line" '"section":"bad","error":"the check returned no result"'
+    expect_line "$out" "report without a state file is the empty shape" 'report={"running":false,"total":0,"done":0,"results":[],"message":"no check has run yet"}'
+    _scs "a dead worker is purged from a running state" '"running":false'
+    _scs "the purge says why" '"message":"the check did not finish (its worker is gone)"'
+    _scs "start refuses a second job" '"started":false'
+    _scs "the refusal names the running check" '"message":"a check is already running"'
+    expect_line "$out" "start without proxy sections spawns nothing and says so" 'start={"running":false,"started":false,"total":0,"done":0,"results":[],"message":"no proxy sections to check"}'
+    rm -rf "$work"
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: the experimental Xrust core (rust-x) plumbing
+# ─────────────────────────────────────────────────────────────────
+# Fakes the rust-x layout in a private PATH (the wrapper on sing-box that
+# answers only `version`, and the xrust binary behind it) and runs the real
+# helpers against it. Asserts the whole set of things that hang off the
+# variant: the variant and the command indirection, the QUIC answer (the
+# banner lists no with_quic tag, but QUIC works), the protocol exclusions,
+# the cures and the DNS pool the core does not know, the one-shot runs that
+# must go to xrust, and the core installer that refuses to manage the core.
+test_xrust_core() {
+    header "experimental Xrust core (rust-x)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$lib/helpers.sh" ] || [ ! -r "$lib/updater.sh" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "xrust - helpers/updater/jq not found"
+        return
+    fi
+
+    local work="/tmp/netshift-xrust-$$"
+    rm -rf "$work"
+    mkdir -p "$work/bin"
+
+    # the rust-x layout: /usr/bin/sing-box is a wrapper that only answers
+    # `version`, everything else exits 1; the real core is xrust
+    cat > "$work/bin/sing-box" << 'EOF'
+#!/bin/sh
+# rust-x test wrapper
+if [ "$1" = "version" ]; then
+    echo "sing-box version 1.14.2-rust-x.0.0.64"
+    exit 0
+fi
+exit 1
+EOF
+    cat > "$work/bin/xrust" << EOF
+#!/bin/sh
+if [ "\$1" = "version" ]; then
+    echo "sing-box version 1.14.2-rust-x.0.0.64"
+    echo "Environment: go1.25"
+    echo "Tags: with_utls,with_clash_api,with_tailscale"
+    exit 0
+fi
+printf '%s\n' "\$*" >> "$work/calls"
+exit 0
+EOF
+    chmod 0755 "$work/bin/sing-box" "$work/bin/xrust"
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        log() { :; }
+        PATH="$work/bin:$PATH"
+        export PATH
+
+        echo "variant=$(get_sing_box_variant)"
+        echo "binary=$(core_binary)"
+        echo "quic=$(core_has_quic > /dev/null 2>&1 && echo yes || echo no)"
+        echo "tags=$(get_sing_box_tags)"
+        echo "excl-ss=$(core_excludes_protocol shadowsocks > /dev/null 2>&1 && echo yes || echo no)"
+        echo "excl-vmess=$(core_excludes_protocol vmess > /dev/null 2>&1 && echo yes || echo no)"
+        echo "excl-tuic=$(core_excludes_protocol tuic > /dev/null 2>&1 && echo yes || echo no)"
+        echo "excl-trojan=$(core_excludes_protocol trojan > /dev/null 2>&1 && echo yes || echo no)"
+        echo "spoof=$(core_supports_spoof_cure > /dev/null 2>&1 && echo yes || echo no)"
+        echo "pool=$(dns_pool_core_ok > /dev/null 2>&1 && echo yes || echo no)"
+
+        rm -f "$work/calls"
+        sing_box_oneshot check -c /dev/null
+        echo "oneshot=$(head -n1 "$work/calls" 2>/dev/null)"
+
+        # the core switcher must not overwrite a manually installed core
+        . "$lib/updater.sh"
+        echo "installer=$(component_action sing_box install_stable || true)"
+    )"
+
+    _xr() { expect_line "$out" "$1" "$2"; }
+    _xr "the variant is xrust" "variant=xrust"
+    _xr "the core runs through the xrust binary" "binary=xrust"
+    _xr "QUIC works despite the banner without with_quic" "quic=yes"
+    _xr "the tags come from the xrust binary" "tags=with_utls,with_clash_api,with_tailscale"
+    _xr "shadowsocks is excluded" "excl-ss=yes"
+    _xr "vmess is excluded" "excl-vmess=yes"
+    _xr "tuic is excluded" "excl-tuic=yes"
+    _xr "trojan is not excluded" "excl-trojan=no"
+    _xr "the spoof cure is not offered" "spoof=no"
+    _xr "the DNS pool is not offered" "pool=no"
+    _xr "one-shot runs are routed to xrust" "oneshot=check -c /dev/null"
+    expect_line "$out" "the core installer refuses to manage rust-x" 'installer={"success":false,"message":"The experimental Xrust core (rust-x) is installed manually; NetShift'"'"'s core installer does not manage it. Remove rust-x first if you want to switch cores."}'
+    rm -rf "$work"
 }
 
 # ─────────────────────────────────────────────────────────────────
@@ -15657,7 +15898,7 @@ fi
 # makes sing_box_init_config exit the process, and the change is still pending.
 eval "$(extract start_main | sed \
     -e 's|/usr/sbin/ntpd|: ntpd|' \
-    -e 's|/etc/init.d/sing-box start|hr_sing_box_start|' \
+    -e 's|core_start_daemon|hr_sing_box_start|' \
     -e 's|/var/run/netshift_list_update.pid|$HR_DIR/list_update.pid|')"
 TMP_RULESET_FOLDER="$HR_DIR/rulesets"
 migrate_legacy_subscription_url_option() { :; }
@@ -16415,7 +16656,7 @@ eval "$(extract snapshot_sing_box_cache)"
 # An UNCOMMENTED call, not just the token appearing somewhere: a commented-out
 # call must fail these.
 start_body="$(extract start_main)"
-check cp-start-restores-before-sing-box 'printf "%s\n" "$start_body" | awk "/^[[:space:]]*restore_sing_box_cache/{r=NR} /sing-box start/{s=NR} END{exit !(r && s && r < s)}"'
+check cp-start-restores-before-sing-box 'printf "%s\n" "$start_body" | awk "/^[[:space:]]*restore_sing_box_cache/{r=NR} /core_start_daemon/{s=NR} END{exit !(r && s && r < s)}"'
 check cp-set-group-proxy-snapshots 'extract clash_api | awk "/^        204\\)/{p=1} p&&/;;/{exit} p" | grep -qE "^[[:space:]]*snapshot_sing_box_cache"'
 check cp-stop-does-not-snapshot '! extract stop_main | grep -qE "^[[:space:]]*snapshot_sing_box_cache"'
 check cp-monitor-heals-on-crash 'extract monitor_sing_box | grep -qE "^[[:space:]]*discard_restored_sing_box_cache"'
@@ -18118,7 +18359,7 @@ c="$(gen $V "" "$E2")"; same "$c" && echo 'dnspool-mode-absent-unchanged:OK' || 
 c="$(gen $V single "$E2")"; same "$c" && echo 'dnspool-single-unchanged:OK' || echo 'dnspool-single-unchanged:FAIL'
 c="$(gen $V bogus "$E2")"; same "$c" && warned "Unknown dns_pool_mode" && echo 'dnspool-unknown-mode-unchanged-warned:OK' || echo 'dnspool-unknown-mode-unchanged-warned:FAIL'
 c="$(gen $V fallback "")"; same "$c" && warned "no valid dns_pool_server" && echo 'dnspool-empty-list-unchanged-warned:OK' || echo 'dnspool-empty-list-unchanged-warned:FAIL'
-c="$(gen 1.13.14-extended-2.5.3 fallback "$E2")"; same "$c" && warned "needs sing-box 1.14.0" && echo 'dnspool-old-core-unchanged-warned:OK' || echo 'dnspool-old-core-unchanged-warned:FAIL'
+c="$(gen 1.13.14-extended-2.5.3 fallback "$E2")"; same "$c" && warned "needs a core that knows the tag/timeout DNS-rule fields" && echo 'dnspool-old-core-unchanged-warned:OK' || echo 'dnspool-old-core-unchanged-warned:FAIL'
 c="$(gen 1.13.14-extended-2.5.3 race "$E2")"; same "$c" && echo 'dnspool-old-core-race-unchanged:OK' || echo 'dnspool-old-core-race-unchanged:FAIL'
 
 # ── fallback ───────────────────────────────────────────────────────
@@ -22458,6 +22699,25 @@ test_core_caps() {
         echo "doh3-quic=$(dns doh3 'dns.google/dns-query' | jq -c '.dns.servers[0] | [.type, .server_port]')"
         echo "doq-quic=$(dns doq 'dns.adguard-dns.com' | jq -c '.dns.servers[0] | [.type, .server_port]')"
         echo "warned=$(grep -c 'built without QUIC' "$CAPS_LOG")"
+
+        # the experimental Xrust core (rust-x): the protocols it excludes,
+        # no DNS pool, QUIC despite a banner without with_quic
+        banner 1.14.2-rust-x.0.0.64 "with_utls,with_clash_api,with_tailscale"
+        echo "xrust=$(caps '[.variant, .xrust, .shadowsocks, .vmess, .tuic, .anytls, .dns_pool, .quic]')"
+        NETSHIFT_SING_BOX_TAGS="with_utls,with_clash_api"
+        VM_JSON='{"v":"2","ps":"vm","add":"vm.example.com","port":"443","id":"11111111-2222-3333-4444-555555555555","aid":"0","net":"ws","host":"vm.example.com","path":"/vm","tls":"tls","sni":"vm.example.com"}'
+        VM="vmess://$(printf '%s' "$VM_JSON" | base64 | tr -d '\n')"
+        o="$(add s1 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@ss.example.com:8388')"; rc=$?
+        echo "ss-xrust-rc=$rc unchanged=$([ "$o" = "$base" ] && echo yes || echo no)"
+        o="$(add s1 "$VM")"; rc=$?
+        echo "vmess-xrust-rc=$rc unchanged=$([ "$o" = "$base" ] && echo yes || echo no)"
+        o="$(add s1 'tuic://11111111-2222-3333-4444-555555555555:pw@tuic.example.com:8443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=tuic.example.com')"; rc=$?
+        echo "tuic-xrust-rc=$rc unchanged=$([ "$o" = "$base" ] && echo yes || echo no)"
+        o="$(add s1 'anytls://pw@any.example.com:443?sni=any.example.com')"; rc=$?
+        echo "anytls-xrust-rc=$rc unchanged=$([ "$o" = "$base" ] && echo yes || echo no)"
+        o="$(add s1 "$HY")"
+        echo "hy-xrust=$(printf '%s' "$o" | jq -c '.outbounds | length')"
+        echo "doh3-xrust=$(dns doh3 'dns.google/dns-query' | jq -c '.dns.servers[0] | [.type, .server_port]')"
     )"
 
     _cc() { expect_line "$out" "$1" "$2"; }
@@ -22478,6 +22738,13 @@ test_core_caps() {
     _cc "DoH3 stays with QUIC" 'doh3-quic=["h3",443]'
     _cc "DoQ stays with QUIC" 'doq-quic=["quic",853]'
     _cc "the fallbacks are reported" "warned=2"
+    _cc "the Xrust core is told apart with its excluded protocols and no pool" 'xrust=["xrust",true,false,false,false,false,false,true]'
+    _cc "Shadowsocks is skipped on the Xrust core, the config is left alone" "ss-xrust-rc=1 unchanged=yes"
+    _cc "VMess is skipped on the Xrust core, the config is left alone" "vmess-xrust-rc=1 unchanged=yes"
+    _cc "TUIC is skipped on the Xrust core, the config is left alone" "tuic-xrust-rc=1 unchanged=yes"
+    _cc "AnyTLS is skipped on the Xrust core, the config is left alone" "anytls-xrust-rc=1 unchanged=yes"
+    _cc "Hysteria2 rides on the Xrust core" "hy-xrust=1"
+    _cc "DoH3 stays on the Xrust core" 'doh3-xrust=["h3",443]'
     rm -rf "$work"
 }
 
@@ -25739,7 +26006,7 @@ SBEOF
         fail "the proxy check runs without the ceiling" "$fetch_out"
     fi
 
-    if grep -q 'GOMEMLIMIT="\$NETSHIFT_ONESHOT_GOMEMLIMIT" sing-box run' "$lib/dnsbench.sh"; then
+    if grep -q 'GOMEMLIMIT="\$NETSHIFT_ONESHOT_GOMEMLIMIT" "$(core_binary)" run' "$lib/dnsbench.sh"; then
         pass "the DNS benchmark tunnel runs with the ceiling"
     else
         fail "the DNS benchmark tunnel runs without the ceiling"
@@ -26343,7 +26610,7 @@ test_section_own_dns() {
         OD_vpn1_own_dns_mode=race; build_aaaa; echo "aaaa-race=$(rules)"
         OD_vpn1_own_dns_mode=single; build_aaaa; echo "aaaa-single=$(rules)"
         OD_vpn1_own_dns_mode=fallback; OD_VERSION="1.12.22"; : > "$OD_LOG"; build_aaaa
-        echo "aaaa-old-core=$(rules) warned=$(grep -c 'needs sing-box' "$OD_LOG")"; OD_VERSION="1.14.3"
+        echo "aaaa-old-core=$(rules) warned=$(grep -c 'needs a core that knows' "$OD_LOG")"; OD_VERSION="1.14.3"
         OD_vpn1_own_dns_mode=bogus; : > "$OD_LOG"; build_aaaa; echo "aaaa-bad-mode=$(rules | head -c 60) warned=$(grep -c 'unknown own_dns_mode' "$OD_LOG")"; OD_vpn1_own_dns_mode=fallback
         # a section with real AAAA but no own DNS keeps the main server
         OD_vpn1_own_dns_server=""; build_aaaa; echo "aaaa-no-own=$(rules)"; OD_vpn1_own_dns_server="doh://dns.google/dns-query dot://one.one.one.one"
@@ -27863,6 +28130,8 @@ main() {
         configlint)  test_config_lint ;;
         naive)       test_naive ;;
         corecaps)    test_core_caps ;;
+        servercheck) test_check_servers ;;
+        xrust)       test_xrust_core ;;
         ipv6dnspolicy) test_ipv6_dns_policy ;;
         xhttpextra)  test_xhttp_extra ;;
         quicmode)    test_quic_mode ;;

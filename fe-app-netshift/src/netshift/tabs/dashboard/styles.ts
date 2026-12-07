@@ -295,7 +295,8 @@ export const styles = `
 }
 
 .pdk_dashboard-page__update-notice,
-.pdk_dashboard-page__pin-guard {
+.pdk_dashboard-page__pin-guard,
+.pdk_dashboard-page__xrust-notice {
     margin-top: 10px;
     display: grid;
     grid-row-gap: 4px;
@@ -305,6 +306,19 @@ export const styles = `
 .pdk_dashboard-page__update-notice__hint {
     opacity: 0.75;
     font-size: 0.9em;
+}
+
+.pdk_dashboard-page__server-check__report {
+    flex-basis: 100%;
+    margin-top: 8px;
+    display: grid;
+    grid-row-gap: 4px;
+    font-size: 0.9em;
+}
+
+.pdk_dashboard-page__server-check__hint {
+    opacity: 0.75;
+    font-size: 0.95em;
 }
 
 .pdk_dashboard-page__subscription-info {

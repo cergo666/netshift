@@ -3319,6 +3319,18 @@ component_action() {
     local arg2="${4:-}"
 
     case "$component:$action" in
+    sing_box:install_extended | sing_box:install_extended_lite | sing_box:install_stable)
+        # The Xrust core is installed by hand (the rust-x package) and its
+        # wrapper sits on /usr/bin/sing-box: the core switcher would overwrite
+        # it without a way back, so it refuses instead.
+        if is_sing_box_xrust; then
+            echo '{"success":false,"message":"The experimental Xrust core (rust-x) is installed manually; NetShift'"'"'s core installer does not manage it. Remove rust-x first if you want to switch cores."}'
+            return 1
+        fi
+        ;;
+    esac
+
+    case "$component:$action" in
     sing_box:install_extended)
         updates_install_sing_box_extended
         ;;

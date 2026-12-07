@@ -1152,7 +1152,10 @@ sing_box_oneshot_memlimit_init() {
 # `GOMEMLIMIT="$NETSHIFT_ONESHOT_GOMEMLIMIT" sing-box ... &` itself.
 sing_box_oneshot() {
     sing_box_oneshot_memlimit_init
-    GOMEMLIMIT="$NETSHIFT_ONESHOT_GOMEMLIMIT" sing-box "$@"
+    # core_binary: the Xrust core runs through /usr/bin/xrust (its
+    # /usr/bin/sing-box wrapper answers only `version`). GOMEMLIMIT is a Go
+    # knob and is simply ignored by that Rust binary.
+    GOMEMLIMIT="$NETSHIFT_ONESHOT_GOMEMLIMIT" "$(core_binary)" "$@"
 }
 
 # Prints the build tags of the sing-box core, comma separated (the "Tags:" line
@@ -1169,7 +1172,13 @@ get_sing_box_tags() {
     fi
 
     if command -v sing-box > /dev/null 2>&1; then
-        sing-box version 2> /dev/null | sed -n 's/^Tags:[[:space:]]*//p' | sed -n '1p'
+        if is_sing_box_xrust && command -v xrust > /dev/null 2>&1; then
+            # The rust-x wrapper prints only the version line; the tags come
+            # from the Xrust binary itself (with_utls, with_clash_api, ...).
+            xrust version 2> /dev/null | sed -n 's/^Tags:[[:space:]]*//p' | sed -n '1p'
+        else
+            sing-box version 2> /dev/null | sed -n 's/^Tags:[[:space:]]*//p' | sed -n '1p'
+        fi
     fi
 }
 
@@ -1263,22 +1272,115 @@ is_sing_box_wrapper_script() {
     [ "$(head -c 2 "$path" 2>/dev/null)" = "#!" ]
 }
 
-# Prints the installed sing-box core variant: "stock", "extended" or
-# "extended_lite".
-#   (a) the version banner carries the lite suffix -> extended_lite (both our
+# Returns 0 when the installed core is the experimental Xrust build (the
+# rust-x package, https://github.com/Screamshow/xrust). Its /usr/bin/sing-box
+# is a wrapper that answers only `version` and prints
+# "sing-box version 1.14.2-rust-x.<ver>"; the real binary is /usr/bin/xrust.
+# Everything NetShift cannot take for granted on that core (the excluded
+# protocols, the DNS-rule pool fields, the spoof cure, the direct start without
+# the sing-box service) hangs off this one check.
+# Arguments:
+#   $1 - optional sing-box version string (defaults to get_sing_box_version)
+is_sing_box_xrust() {
+    local version="${1:-}"
+
+    [ -n "$version" ] || version="$(get_sing_box_version)"
+
+    case "$version" in
+    *"rust-x"*) return 0 ;;
+    esac
+
+    return 1
+}
+
+# The command that runs the installed core: `sing-box`, or the Xrust binary
+# when that core is installed. The rust-x wrapper on /usr/bin/sing-box only
+# answers `version`, so every check/run/rule-set/tools call has to go to
+# /usr/bin/xrust directly (see is_sing_box_xrust).
+#
+# Cheap first: a stock or extended core is an ELF on /usr/bin/sing-box with no
+# xrust binary anywhere, and that answers without a `sing-box version` run —
+# the one-shot paths (routecheck, dnsbench) call this per run. Only a wrapper
+# layout (rust-x, or the UPX lite install) needs the version banner, to tell
+# rust-x from a lite core installed over it (which leaves the xrust binary
+# behind while the wrapper is the lite one again).
+core_binary() {
+    if command -v xrust >/dev/null 2>&1 &&
+        is_sing_box_wrapper_script "$(command -v sing-box)" &&
+        is_sing_box_xrust; then
+        echo "xrust"
+    else
+        echo "sing-box"
+    fi
+}
+
+# Returns 0 when the core can speak QUIC: a build tagged with_quic, or the
+# Xrust core. The Xrust banner lists no with_quic tag, but its Hysteria2 and
+# DoH3/DoQ are QUIC-based and work; TUIC is excluded from it separately (see
+# core_excludes_protocol).
+core_has_quic() {
+    is_sing_box_xrust && return 0
+
+    core_has_tag with_quic
+}
+
+# Returns 0 when the installed core excludes the outbound protocol outright:
+# the Xrust build ships without shadowsocks, vmess, tuic and anytls (its check
+# answers 'protocol "..." is excluded from Rust X'). The link parser and the
+# subscription batch skip such nodes with a clear error instead of letting the
+# whole configuration fail validation.
+# Arguments:
+#   $1 - the outbound protocol (the sing-box outbound type)
+core_excludes_protocol() {
+    case "$1" in
+    shadowsocks | vmess | tuic | anytls) is_sing_box_xrust ;;
+    *) return 1 ;;
+    esac
+}
+
+# Returns 0 when the core knows the TLS spoof cure: sing-box 1.14.0+. The Xrust
+# build rejects the tls.spoof field ("unknown field"), so the cure is left out
+# there whatever the version banner says (its 1.14.2 banner passes the plain
+# version gate).
+core_supports_spoof_cure() {
+    is_sing_box_xrust && return 1
+
+    is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"
+}
+
+# Returns 0 when the core can carry the DNS pool — and every other DNS rule
+# with tag/timeout/race fields: sing-box 1.14.0+. The Xrust build rejects those
+# fields ("unknown field tag/timeout"), so every pool mode degrades to its
+# single server there (fallback/race answer only from the first upstream).
+dns_pool_core_ok() {
+    is_sing_box_xrust && return 1
+
+    is_sing_box_at_least "$SB_DNS_EVALUATE_MIN"
+}
+
+# Prints the installed sing-box core variant: "stock", "extended",
+# "extended_lite" or "xrust".
+#   (a) the version banner carries "rust-x" -> xrust (the rust-x wrapper;
+#       checked first: nothing of the lite/extended machinery applies to it);
+#   (b) the version banner carries the lite suffix -> extended_lite (both our
 #       ELF and UPX installs report "1.14.1-extended-2.7.2-lite");
-#   (b) /usr/bin/sing-box is a shell wrapper AND the side-loaded core exists
+#   (c) /usr/bin/sing-box is a shell wrapper AND the side-loaded core exists
 #       -> extended_lite. This is the UPX layout, shared with the community
 #       manual installs (MANCrimSon/EikeiDev), whose wrapper may report a
 #       version WITHOUT the suffix — the layout is authoritative then;
-#   (c) the version carries "extended" -> extended (the full fork build);
-#   (d) otherwise -> stock.
+#   (d) the version carries "extended" -> extended (the full fork build);
+#   (e) otherwise -> stock.
 # Arguments:
 #   $1 - optional sing-box version string (defaults to get_sing_box_version)
 get_sing_box_variant() {
     local version="${1:-}"
 
     [ -n "$version" ] || version="$(get_sing_box_version)"
+
+    if is_sing_box_xrust "$version"; then
+        echo "xrust"
+        return 0
+    fi
 
     case "$version" in
     *"$SB_LITE_SUFFIX"*)

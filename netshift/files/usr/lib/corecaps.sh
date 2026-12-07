@@ -26,7 +26,7 @@ get_core_capabilities() {
 
 _get_core_capabilities_run() {
     local version variant tags tags_known quic utls naive_core naive_client dns_pool extended
-    local vless_encryption reality_mlkem
+    local vless_encryption reality_mlkem xrust shadowsocks tuic vmess anytls
     # one `sing-box version` for the version and one for the tags, whatever the number of
     # questions below (core_has_tag and the version helpers reuse them)
     local NETSHIFT_SING_BOX_VERSION NETSHIFT_SING_BOX_TAGS
@@ -39,8 +39,22 @@ _get_core_capabilities_run() {
     tags_known=false
     [ -z "$tags" ] || tags_known=true
 
+    xrust=false
+    is_sing_box_xrust "$version" && xrust=true
+    # The protocols the Xrust build excludes outright (the rust-x wrapper): a
+    # link or subscription node of such a type is skipped with a clear error
+    # instead of failing the whole configuration.
+    shadowsocks=true
+    core_excludes_protocol shadowsocks && shadowsocks=false
+    tuic=true
+    core_excludes_protocol tuic && tuic=false
+    anytls=true
+    core_excludes_protocol anytls && anytls=false
+    vmess=false
+    is_sing_box_extended "$version" && ! core_excludes_protocol vmess && vmess=true
+
     quic=false
-    core_has_tag with_quic && quic=true
+    core_has_quic && quic=true
     utls=false
     core_has_tag with_utls && utls=true
     naive_core=false
@@ -48,7 +62,7 @@ _get_core_capabilities_run() {
     naive_client=false
     naive_binary > /dev/null 2>&1 && naive_client=true
     dns_pool=false
-    is_sing_box_at_least "$SB_DNS_EVALUATE_MIN" "$version" && dns_pool=true
+    dns_pool_core_ok && dns_pool=true
     extended=false
     is_sing_box_extended "$version" && extended=true
     vless_encryption=false
@@ -62,6 +76,8 @@ _get_core_capabilities_run() {
         --argjson naive_core "$naive_core" --argjson naive_client "$naive_client" \
         --argjson dns_pool "$dns_pool" --argjson extended "$extended" \
         --argjson vless_encryption "$vless_encryption" --argjson reality_mlkem "$reality_mlkem" \
+        --argjson xrust "$xrust" --argjson shadowsocks "$shadowsocks" \
+        --argjson tuic "$tuic" --argjson vmess "$vmess" --argjson anytls "$anytls" \
         '{
             version: $version,
             variant: $variant,
@@ -74,9 +90,13 @@ _get_core_capabilities_run() {
             naive_client: $naive_client,
             dns_pool: $dns_pool,
             extended: $extended,
-            vmess: $extended,
+            vmess: $vmess,
             xhttp: $extended,
             vless_encryption: $vless_encryption,
-            reality_mlkem: $reality_mlkem
+            reality_mlkem: $reality_mlkem,
+            xrust: $xrust,
+            shadowsocks: $shadowsocks,
+            tuic: $tuic,
+            anytls: $anytls
         }'
 }

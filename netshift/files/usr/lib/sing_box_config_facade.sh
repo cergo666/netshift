@@ -61,7 +61,7 @@ sing_box_cf_add_dns_server() {
         ;;
     doh3)
         [ -z "$server_port" ] && server_port=443
-        if ! core_has_tag with_quic; then
+        if ! core_has_quic; then
             # the core has no QUIC: DoH over HTTP/2 goes to the same address
             log "DNS server '$tag': this sing-box core is built without QUIC, so DoH3 is not available; using DoH instead." "warn"
             config=$(sing_box_cm_add_https_dns_server "$config" "$tag" "$server_address" "$server_port" \
@@ -74,7 +74,7 @@ sing_box_cf_add_dns_server() {
         ;;
     doq)
         [ -z "$server_port" ] && server_port=853
-        if ! core_has_tag with_quic; then
+        if ! core_has_quic; then
             # the core has no QUIC: DNS over TLS uses the same port
             log "DNS server '$tag': this sing-box core is built without QUIC, so DoQ is not available; using DoT instead." "warn"
             config=$(sing_box_cm_add_tls_dns_server "$config" "$tag" "$server_address" "$server_port" "$domain_resolver" \
@@ -180,7 +180,12 @@ sing_box_cf_add_proxy_outbound() {
     tuic)
         # tuic://uuid:password@host:port?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=...
         local tag host port tuic_uuid tuic_password tuic_congestion tuic_relay
-        if ! core_has_tag with_quic; then
+        if core_excludes_protocol tuic; then
+            log "Section '$section': the installed Xrust core excludes TUIC; skipping the link." "error"
+            echo "$config"
+            return 1
+        fi
+        if ! core_has_quic; then
             log "Section '$section': TUIC needs a sing-box core built with QUIC (with_quic); skipping the link." "error"
             echo "$config"
             return 1
@@ -219,6 +224,11 @@ sing_box_cf_add_proxy_outbound() {
     anytls)
         # anytls://password@host:port?sni=...&insecure=1&alpn=h2,http/1.1
         local tag host port anytls_password
+        if core_excludes_protocol anytls; then
+            log "Section '$section': the installed Xrust core excludes AnyTLS; skipping the link." "error"
+            echo "$config"
+            return 1
+        fi
         if ! is_sing_box_at_least "1.12.0"; then
             log "Section '$section': AnyTLS needs sing-box 1.12 or newer (installed: $(get_sing_box_version)); skipping the link." "error"
             echo "$config"
@@ -344,6 +354,12 @@ sing_box_cf_add_proxy_outbound() {
     ss)
         local userinfo tag host port method password udp_over_tcp
 
+        if core_excludes_protocol shadowsocks; then
+            log "Section '$section': the installed Xrust core excludes Shadowsocks; skipping the link." "error"
+            echo "$config"
+            return 1
+        fi
+
         userinfo="$url_userinfo"
         if ! is_shadowsocks_userinfo_format "$userinfo"; then
             userinfo=$(base64_decode "$userinfo")
@@ -387,7 +403,7 @@ sing_box_cf_add_proxy_outbound() {
         ;;
     hysteria2 | hy2)
         local tag host port password obfuscator_type obfuscator_password upload_mbps download_mbps
-        if ! core_has_tag with_quic; then
+        if ! core_has_quic; then
             log "Section '$section': Hysteria2 needs a sing-box core built with QUIC (with_quic); skipping the link." "error"
             echo "$config"
             return 1
@@ -489,6 +505,11 @@ sing_box_cf_add_proxy_outbound() {
         # config. Such schemes are reachable only via a raw `outbound_json`
         # connection (proxy_config_type=outbound) or a native sing-box-JSON
         # subscription, which bypass this URL dispatcher entirely.
+        if core_excludes_protocol vmess; then
+            log "Section '$section': the installed Xrust core excludes VMess; skipping the link." "error"
+            echo "$config"
+            return 1
+        fi
         if ! is_sing_box_extended; then
             log "Section '$section': VMess requires sing-box-extended (installed: sing-box $(get_sing_box_version)); skipping the link. Install sing-box-extended in the Components manager." "error"
             echo "$config"
@@ -769,7 +790,7 @@ _add_outbound_security() {
             # The forged-ClientHello mask only makes sense over TCP as well: a
             # QUIC connection has no TCP handshake to inject into.
             if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ]; then
-                if is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+                if core_supports_spoof_cure; then
                     cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
                 fi
             fi
@@ -1019,7 +1040,7 @@ _add_vmess_transport_and_security() {
             cure_curves='["X25519","P256"]'
         fi
         if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ] &&
-            is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+            core_supports_spoof_cure; then
             cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
         fi
         config=$(
@@ -1141,6 +1162,7 @@ sing_box_cf_prepare_subscription_batch() {
     local sing_box_extended="false"
     local reality_mlkem="false"
     local reality_mlkem_core="false"
+    local core_xrust="false"
     local param_filter="${SUBSCRIPTION_PARAM_FILTER:-}"
 
     [ -n "$include_keywords_json" ] || include_keywords_json="[]"
@@ -1149,6 +1171,11 @@ sing_box_cf_prepare_subscription_batch() {
 
     if is_sing_box_extended; then
         sing_box_extended="true"
+    fi
+    # The Xrust build (rust-x) excludes whole protocols; such nodes are dropped
+    # below with the rest of the statically unsupported ones.
+    if is_sing_box_xrust; then
+        core_xrust="true"
     fi
     # Per-section option, set (and gated on the core) by set_section_reality_mlkem.
     if [ "${NETSHIFT_REALITY_MLKEM:-0}" = "1" ]; then
@@ -1182,7 +1209,7 @@ sing_box_cf_prepare_subscription_batch() {
         cure_curves="true"
     fi
     if [ -n "${NETSHIFT_TLS_CURE_SPOOF:-}" ] &&
-        is_min_package_version "$(get_sing_box_version)" "$SB_TLS_SPOOF_MIN"; then
+        core_supports_spoof_cure; then
         cure_spoof="$NETSHIFT_TLS_CURE_SPOOF"
     fi
 
@@ -1192,6 +1219,7 @@ sing_box_cf_prepare_subscription_batch() {
         --slurpfile sub "$subscription_json_path" \
         --arg feed_key "$SUBSCRIPTION_FEED_MARKER_KEY" \
         --argjson extended "$sing_box_extended" \
+        --argjson xrust "$core_xrust" \
         --argjson reality_mlkem "$reality_mlkem" \
         --argjson reality_mlkem_core "$reality_mlkem_core" \
         --argjson cure_fragment "$cure_fragment" \
@@ -1276,6 +1304,10 @@ sing_box_cf_prepare_subscription_batch() {
             | . as $ob
             | (($ob.remark // $ob.tag // "") | tostring) as $name
             | if ($ob.type == "shadowsocks" and ($ob.tls.enabled == true)) then
+                empty
+              elif ($xrust and
+                    (($ob.type == "shadowsocks") or ($ob.type == "vmess") or
+                     ($ob.type == "tuic") or ($ob.type == "anytls"))) then
                 empty
               elif (($ob.transport.type // "") == "xhttp" and ($extended | not)) then
                 empty

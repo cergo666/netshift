@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: NETSHIFT\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 18:48+0300\n"
-"PO-Revision-Date: 2026-12-01 18:48+0300\n"
+"POT-Creation-Date: 2026-12-07 17:42+0300\n"
+"PO-Revision-Date: 2026-12-07 17:42+0300\n"
 "Last-Translator: cergo666\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -134,6 +134,9 @@ msgstr "И ещё ошибок"
 msgid "Another build is available"
 msgstr "Доступна другая сборка"
 
+msgid "AnyTLS is excluded from the installed Xrust core"
+msgstr "AnyTLS исключён из установленного ядра Xrust"
+
 msgid "Applicable for SOCKS and Shadowsocks proxy"
 msgstr "Применимо для SOCKS и Shadowsocks прокси"
 
@@ -257,6 +260,9 @@ msgstr "Проверить"
 msgid "Check after boot"
 msgstr "Проверять после загрузки"
 
+msgid "Check all servers"
+msgstr "Проверить все серверы"
+
 msgid "Check IPv4 DNS answers against explicit subnet lists in Proxy and VPN sections. If an address matches, return a FakeIP. Requires sing-box 1.14 or newer."
 msgstr "Проверять IPv4-адреса из DNS-ответа по явно заданным спискам подсетей в секциях Proxy и VPN. При совпадении выдавать FakeIP. Требуется sing-box 1.14 или новее."
 
@@ -280,6 +286,9 @@ msgstr "Проверяем, пожалуйста подождите"
 
 msgid "Checking..."
 msgstr "Проверяю..."
+
+msgid "Checking… %s/%s"
+msgstr "Проверяю… %s/%s"
 
 msgid "checks"
 msgstr "проверки"
@@ -794,6 +803,9 @@ msgstr "Не удалось выполнить!"
 msgid "Failed to read the subscription update status"
 msgstr "Не удалось получить состояние обновления подписки"
 
+msgid "Failed to start the check"
+msgstr "Не удалось запустить проверку"
+
 msgid "Failed to start the task"
 msgstr "Не удалось запустить задачу"
 
@@ -1175,6 +1187,12 @@ msgstr "IPv6-трафик идёт мимо туннеля: включите IPv
 msgid "Issues detected"
 msgstr "Обнаружены проблемы"
 
+msgid "It has no DNS server pool and no spoof cure; the FakeIP cache grows in RAM without a limit, so on a small router under load the kernel may stop it."
+msgstr "У него нет пула DNS-серверов и лечения подменой SNI; кэш FakeIP растёт в оперативной памяти без ограничения, поэтому на малом роутере под нагрузкой ядро может его остановить."
+
+msgid "It has no Shadowsocks, VMess, TUIC or AnyTLS: such links and subscription nodes are skipped."
+msgstr "В нём нет Shadowsocks, VMess, TUIC и AnyTLS: такие ссылки и узлы подписок пропускаются."
+
 msgid "Keep only servers that connect this way."
 msgstr "Оставить только серверы, подключающиеся так."
 
@@ -1327,6 +1345,9 @@ msgstr "NetShift"
 
 msgid "NetShift could not be brought back"
 msgstr "Не удалось вернуть NetShift"
+
+msgid "NetShift does not manage this core: remove the rust-x package by hand to switch back."
+msgstr "NetShift не управляет этим ядром: чтобы вернуться, удалите пакет rust-x вручную."
 
 msgid "NetShift is not set up yet"
 msgstr "NetShift ещё не настроен"
@@ -1811,6 +1832,9 @@ msgstr "Сервер"
 msgid "Server verdict"
 msgstr "Вердикт сервера"
 
+msgid "Servers"
+msgstr "Серверы"
+
 msgid "Servers per feed"
 msgstr "Серверов в ленте"
 
@@ -1822,6 +1846,9 @@ msgstr "Настройки"
 
 msgid "Several DNS servers"
 msgstr "Несколько DNS-серверов"
+
+msgid "Shadowsocks is excluded from the installed Xrust core"
+msgstr "Shadowsocks исключён из установленного ядра Xrust"
 
 msgid "Shifts URLTest checks and the subscription refresh schedule by a stable amount, so they do not all fire at the same second. The shift is kept across reloads. Off leaves the times exactly as configured."
 msgstr "Сдвигает проверки URLTest и расписание обновления подписок на стабильную величину, чтобы они не срабатывали в одну секунду. Сдвиг сохраняется между перезапусками. «Выкл» оставляет время таким, как оно задано."
@@ -2024,6 +2051,9 @@ msgstr "Проверку выполнить не удалось"
 msgid "The check could not be run"
 msgstr "Не удалось выполнить проверку"
 
+msgid "the check did not finish in time"
+msgstr "проверка не успела завершиться вовремя"
+
 msgid "The ClientHello is rewritten into TLS records of 11-23 bytes each, the way Xray's finalmask does. Works where a plain split does not; the two cures can be combined."
 msgstr "ClientHello переписывается TLS-записями по 11–23 байта, как finalmask в Xray. Проходит там, где простой нарезки недостаточно; два лечения можно сочетать."
 
@@ -2044,6 +2074,9 @@ msgstr "DNS-сервер, используемый для поиска IP-адр
 
 msgid "The domains of this section's lists are resolved by this server instead of the main one and are not sent through any tunnel (split DNS). Address, address:port or host/path for DoH"
 msgstr "Домены из списков этой секции резолвит этот сервер вместо основного, и через туннель они не идут (split DNS). Адрес, адрес:порт или хост/путь для DoH"
+
+msgid "The experimental Xrust core is installed"
+msgstr "Установлено экспериментальное ядро Xrust"
 
 msgid "The installed core (%s) does not know this option, so it is ignored."
 msgstr "Установленное ядро (%s) не знает этой опции, поэтому она игнорируется."
@@ -2204,6 +2237,9 @@ msgstr "TTL должно быть положительным числом"
 msgid "TTL value cannot be empty"
 msgstr "Значение TTL не может быть пустым"
 
+msgid "TUIC is excluded from the installed Xrust core"
+msgstr "TUIC исключён из установленного ядра Xrust"
+
 msgid "TUIC needs a sing-box core built with QUIC"
 msgstr "TUIC требует ядро sing-box, собранное с QUIC"
 
@@ -2360,6 +2396,9 @@ msgstr "ссылки vless://, vmess://, ss://, trojan://, socks4/5://, hy2/hyst
 msgid "vless://, vmess://, ss://, trojan://, socks4/5://, hy2/hysteria2://, tuic://, anytls://, naive+https:// links — one per line"
 msgstr "Ссылки vless://, vmess://, ss://, trojan://, socks4/5://, hy2/hysteria2://, tuic://, anytls://, naive+https:// — по одной в строке"
 
+msgid "VMess is excluded from the installed Xrust core"
+msgstr "VMess исключён из установленного ядра Xrust"
+
 msgid "VMess needs the sing-box-extended core"
 msgstr "VMess требует ядро sing-box-extended"
 
@@ -2396,8 +2435,8 @@ msgstr "Откуда приходят обновления NetShift (менед�
 msgid "Where will a request go"
 msgstr "Куда пойдёт запрос"
 
-msgid "Whether this section's server answers: the latency probe through the tunnel and one TCP connect. A dpi_block verdict means the provider drops or freezes the TLS greeting — the suggested cure (fragment, record fragments or an SNI mask) is below."
-msgstr "Отвечает ли сервер раздела: проверка задержки через туннель и одно TCP-соединение. Вердикт dpi_block — провайдер отбрасывает или замораживает TLS-приветствие; предложенное лечение (фрагментация, нарезка записями или маска SNI) — опции ниже."
+msgid "Whether this section's server answers: the latency probe through the tunnel and one TCP connect. A dpi_block verdict means the provider drops or freezes the TLS greeting — the suggested cure (fragment, record fragments or an SNI mask) is below. A cure is suggested only after it is tried on a live connection, so only one that really helps is named."
+msgstr "Отвечает ли сервер этой секции: замер задержки через туннель и одно TCP-подключение. Вердикт dpi_block означает, что провайдер рвёт или замораживает TLS-приветствие — предложенное лечение (нарезка, записи или маска SNI) ниже. Лечение предлагается только после пробы на живом соединении: называется только то, что реально помогло."
 
 msgid "Which subscription format (client) to fetch first. Auto uses the default order. Choose Xray JSON (Happ) when your panel only exposes some nodes (e.g. xhttp) under a Happ-like client, or Sing-box to prefer the sing-box format."
 msgstr "Какой формат подписки (клиент) запрашивать первым. «Авто» использует порядок по умолчанию. Выберите «Xray JSON (Happ)», если ваша панель отдаёт некоторые узлы (например, xhttp) только под клиентом вроде Happ, или «Sing-box», чтобы предпочесть формат sing-box."

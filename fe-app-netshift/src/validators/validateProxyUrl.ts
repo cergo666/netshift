@@ -14,6 +14,13 @@ export function validateProxyUrl(url: string): ValidationResult {
   const trimmedUrl = url.trim();
 
   if (trimmedUrl.startsWith('ss://')) {
+    if (!getCoreCapabilities().shadowsocks) {
+      return {
+        valid: false,
+        message: _('Shadowsocks is excluded from the installed Xrust core'),
+      };
+    }
+
     return validateShadowsocksUrl(trimmedUrl);
   }
 
@@ -29,7 +36,9 @@ export function validateProxyUrl(url: string): ValidationResult {
     if (!getCoreCapabilities().vmess) {
       return {
         valid: false,
-        message: _('VMess needs the sing-box-extended core'),
+        message: getCoreCapabilities().xrust
+          ? _('VMess is excluded from the installed Xrust core')
+          : _('VMess needs the sing-box-extended core'),
       };
     }
 
@@ -55,6 +64,13 @@ export function validateProxyUrl(url: string): ValidationResult {
   }
 
   if (trimmedUrl.startsWith('tuic://')) {
+    if (!getCoreCapabilities().tuic) {
+      return {
+        valid: false,
+        message: _('TUIC is excluded from the installed Xrust core'),
+      };
+    }
+
     if (!getCoreCapabilities().quic) {
       return {
         valid: false,
@@ -66,6 +82,13 @@ export function validateProxyUrl(url: string): ValidationResult {
   }
 
   if (trimmedUrl.startsWith('anytls://')) {
+    if (!getCoreCapabilities().anytls) {
+      return {
+        valid: false,
+        message: _('AnyTLS is excluded from the installed Xrust core'),
+      };
+    }
+
     return validateAnytlsUrl(trimmedUrl);
   }
 

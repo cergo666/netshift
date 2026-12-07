@@ -19,7 +19,10 @@ route_check_rule_set_hit() {
     local format="$2"
     local target="$3"
 
-    sing_box_oneshot rule-set match -f "$format" "$path" "$target" 2>&1 | grep -q '^match'
+    # sing-box prints plain "match"/"no match"; the Xrust core prefixes the
+    # matched rule ("[0] match"), so both shapes count. "no match" never ends
+    # in a bare match token and stays a miss either way.
+    sing_box_oneshot rule-set match -f "$format" "$path" "$target" 2>&1 | grep -Eq '^(\[[0-9]+\] )?match$'
 }
 
 # Resolves a rule-set tag of the configuration to a local file the core can read.
