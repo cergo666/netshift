@@ -1,0 +1,1349 @@
+diff --git a/README.md b/README.md
+index e9591a55..f4f524de 100644
+--- a/README.md
++++ b/README.md
+@@ -380,7 +380,7 @@ uci set netshift.settings.bypass_excluded_ips='1'
+ ```sh
+ uci set netshift.<секция>.urltest_check_interval='30m'
+ 
+-**Разброс проверок и обновлений.** `netshift.settings.check_jitter` (`0`, `15`, `25`, `40`) сдвигает интервал URLTest и минуту cron-обновления подписки на стабильную долю этого интервала (по умолчанию `0` — время не меняется). Сдвиг считается от адреса `br-lan`, поэтому перезапуск его не двигает, а два роутера не стучатся в панель в одну и ту же секунду. Суточное задание по-прежнему обновляет секции выбранного времени: сдвигается только минута запуска.
++**Разброс проверок и обновлений.** `netshift.settings.check_jitter` (`0`, `15`, `25`, `40`) задаёт максимальный процент сдвига интервала URLTest. Для подписок все периодические задания на роутере получают общий сдвиг в минутах, рассчитанный от 30 минут и ограниченный так, чтобы сохранить расписание и не занять минуту обновления списков. Сдвиг сохраняется между перезапусками и зависит от идентификатора роутера. Суточное задание может запуститься в соседнем часу или дне, обновляя секции выбранного в настройках времени. При `0` исходное расписание сохраняется.
+ uci commit netshift
+ ```
+ 
+diff --git a/fe-app-netshift/locales/calls.json b/fe-app-netshift/locales/calls.json
+index f3f107d2..a9b1fd6f 100644
+--- a/fe-app-netshift/locales/calls.json
++++ b/fe-app-netshift/locales/calls.json
+@@ -3,7 +3,7 @@
+     "call": "(disabled)",
+     "key": "(disabled)",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:345"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:365"
+     ]
+   },
+   {
+@@ -468,7 +468,7 @@
+     "call": "Cancel",
+     "key": "Cancel",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:258"
+     ]
+   },
+   {
+@@ -499,7 +499,7 @@
+     "call": "Change the static lease",
+     "key": "Change the static lease",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247"
+     ]
+   },
+   {
+@@ -602,7 +602,7 @@
+     "call": "Choose how traffic of a device in your network is handled. A device can be sent completely through one section (all its traffic) or directly, ignoring the lists. The change is stored with the page's Save & Apply, like the other settings.",
+     "key": "Choose how traffic of a device in your network is handled. A device can be sent completely through one section (all its traffic) or directly, ignoring the lists. The change is stored with the page's Save & Apply, like the other settings.",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:380"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:407"
+     ]
+   },
+   {
+@@ -895,7 +895,7 @@
+     "call": "Default (by the lists)",
+     "key": "Default (by the lists)",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162"
+     ]
+   },
+   {
+@@ -945,8 +945,8 @@
+     "call": "Device",
+     "key": "Device",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:352",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:400"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:373",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:427"
+     ]
+   },
+   {
+@@ -988,10 +988,11 @@
+     "call": "DHCP lease",
+     "key": "DHCP lease",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:277",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:283",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:289",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:403"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:281",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:288",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:297",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:430"
+     ]
+   },
+   {
+@@ -1012,7 +1013,7 @@
+     "call": "Direct (excluded from routing)",
+     "key": "Direct (excluded from routing)",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:166"
+     ]
+   },
+   {
+@@ -1366,7 +1367,7 @@
+     "call": "Dynamic",
+     "key": "Dynamic",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:284"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:292"
+     ]
+   },
+   {
+@@ -1381,7 +1382,7 @@
+     "call": "Edit",
+     "key": "Edit",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:299"
+     ]
+   },
+   {
+@@ -1624,7 +1625,7 @@
+     "call": "Everything through: %s",
+     "key": "Everything through: %s",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:165"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:169"
+     ]
+   },
+   {
+@@ -1980,7 +1981,7 @@
+     "call": "Host name",
+     "key": "Host name",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:251"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:255"
+     ]
+   },
+   {
+@@ -2158,7 +2159,7 @@
+     "call": "Invalid host name: letters, digits and dashes only",
+     "key": "Invalid host name: letters, digits and dashes only",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:191"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:195"
+     ]
+   },
+   {
+@@ -2263,7 +2264,7 @@
+     "call": "Invalid IPv4 address",
+     "key": "Invalid IPv4 address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:190"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194"
+     ]
+   },
+   {
+@@ -2284,7 +2285,7 @@
+     "call": "Invalid MAC address",
+     "key": "Invalid MAC address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:189"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193"
+     ]
+   },
+   {
+@@ -2597,9 +2598,7 @@
+     "call": "IP address",
+     "key": "IP address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:250",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:355",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:401"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254"
+     ]
+   },
+   {
+@@ -2609,6 +2608,14 @@
+       "src/validators/validateSubnet.ts:11"
+     ]
+   },
++  {
++    "call": "IP addresses",
++    "key": "IP addresses",
++    "places": [
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:378",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:428"
++    ]
++  },
+   {
+     "call": "IPv6 addresses of this section's domains",
+     "key": "IPv6 addresses of this section's domains",
+@@ -2811,9 +2818,9 @@
+     "call": "MAC address",
+     "key": "MAC address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:356",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:402"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:253",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:381",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:429"
+     ]
+   },
+   {
+@@ -2901,6 +2908,13 @@
+       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:2225"
+     ]
+   },
++  {
++    "call": "Mixed rules",
++    "key": "Mixed rules",
++    "places": [
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158"
++    ]
++  },
+   {
+     "call": "Monitored Interfaces",
+     "key": "Monitored Interfaces",
+@@ -3134,7 +3148,7 @@
+     "call": "Not on the network",
+     "key": "Not on the network",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:353"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:374"
+     ]
+   },
+   {
+@@ -3276,7 +3290,7 @@
+     "call": "Optional",
+     "key": "Optional",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:223"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:227"
+     ]
+   },
+   {
+@@ -3396,14 +3410,14 @@
+     "call": "Pin address",
+     "key": "Pin address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:285"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293"
+     ]
+   },
+   {
+     "call": "Pin the address",
+     "key": "Pin the address",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247"
+     ]
+   },
+   {
+@@ -3567,14 +3581,14 @@
+     "call": "Release",
+     "key": "Release",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:301"
+     ]
+   },
+   {
+     "call": "Release the static lease of this device? It will get an address from the pool.",
+     "key": "Release the static lease of this device? It will get an address from the pool.",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:262"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:266"
+     ]
+   },
+   {
+@@ -3711,8 +3725,8 @@
+     "call": "Routing",
+     "key": "Routing",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:358",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:404",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:385",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:431",
+       "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:34"
+     ]
+   },
+@@ -3790,7 +3804,7 @@
+     "call": "Save",
+     "key": "Save",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:256"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:260"
+     ]
+   },
+   {
+@@ -3839,7 +3853,7 @@
+     "call": "Search by name, address or MAC",
+     "key": "Search by name, address or MAC",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:389"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:416"
+     ]
+   },
+   {
+@@ -4288,7 +4302,7 @@
+     "call": "Static",
+     "key": "Static",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:290"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:298"
+     ]
+   },
+   {
+@@ -4495,14 +4509,14 @@
+     "call": "The address is already given to another device",
+     "key": "The address is already given to another device",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197"
+     ]
+   },
+   {
+     "call": "The address is outside the local networks",
+     "key": "The address is outside the local networks",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:192"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:196"
+     ]
+   },
+   {
+@@ -4555,7 +4569,7 @@
+     "call": "The device always gets this address from the router (a static DHCP lease, the same as in Network - DHCP and DNS). The change applies at once.",
+     "key": "The device always gets this address from the router (a static DHCP lease, the same as in Network - DHCP and DNS). The change applies at once.",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:245"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249"
+     ]
+   },
+   {
+@@ -4618,7 +4632,7 @@
+     "call": "The name is already used by another device",
+     "key": "The name is already used by another device",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:198"
+     ]
+   },
+   {
+@@ -4654,8 +4668,8 @@
+     "call": "The router did not answer",
+     "key": "The router did not answer",
+     "places": [
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:182",
+-      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197"
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:186",
++      "../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:201"
+     ]
+   },
+   {
+diff --git a/fe-app-netshift/locales/netshift.pot b/fe-app-netshift/locales/netshift.pot
+index 3e2933c7..f4d05f49 100644
+--- a/fe-app-netshift/locales/netshift.pot
++++ b/fe-app-netshift/locales/netshift.pot
+@@ -7,8 +7,8 @@ msgid ""
+ msgstr ""
+ "Project-Id-Version: NETSHIFT\n"
+ "Report-Msgid-Bugs-To: \n"
+-"POT-Creation-Date: 2026-11-05 08:21+0300\n"
+-"PO-Revision-Date: 2026-11-05 08:21+0300\n"
++"POT-Creation-Date: 2026-11-30 08:34+0300\n"
++"PO-Revision-Date: 2026-11-30 08:34+0300\n"
+ "Last-Translator: cergo666 <cergo666@ya.ru>\n"
+ "Language-Team: LANGUAGE <LL@li.org>\n"
+ "Language: \n"
+@@ -283,7 +283,7 @@ msgstr ""
+ msgid "Cache file path cannot be empty"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:258
+ msgid "Cancel"
+ msgstr ""
+ 
+@@ -302,7 +302,7 @@ msgstr ""
+ msgid "Chain the connection (double hop): this section's servers are reached through the outbound of the selected section. If the chain cannot be built, this section's traffic is rejected rather than sent directly."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247
+ msgid "Change the static lease"
+ msgstr ""
+ 
+@@ -366,7 +366,7 @@ msgstr ""
+ msgid "Checks passed"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:380
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:407
+ msgid "Choose how traffic of a device in your network is handled. A device can be sent completely through one section (all its traffic) or directly, ignoring the lists. The change is stored with the page's Save & Apply, like the other settings."
+ msgstr ""
+ 
+@@ -536,7 +536,7 @@ msgstr ""
+ msgid "days left"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162
+ msgid "Default (by the lists)"
+ msgstr ""
+ 
+@@ -565,8 +565,8 @@ msgstr ""
+ msgid "Dev"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:352
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:400
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:373
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:427
+ msgid "Device"
+ msgstr ""
+ 
+@@ -590,10 +590,11 @@ msgstr ""
+ msgid "DHCP has DNS server"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:277
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:283
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:289
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:403
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:281
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:288
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:297
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:430
+ msgid "DHCP lease"
+ msgstr ""
+ 
+@@ -605,7 +606,7 @@ msgstr ""
+ msgid "did not work, rolled back to"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:166
+ msgid "Direct (excluded from routing)"
+ msgstr ""
+ 
+@@ -812,7 +813,7 @@ msgstr ""
+ msgid "Duplicate this section"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:284
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:292
+ msgid "Dynamic"
+ msgstr ""
+ 
+@@ -821,7 +822,7 @@ msgstr ""
+ msgid "Dynamic List"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:299
+ msgid "Edit"
+ msgstr ""
+ 
+@@ -962,7 +963,7 @@ msgstr ""
+ msgid "Every week (Sunday)"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:165
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:169
+ msgid "Everything through: %s"
+ msgstr ""
+ 
+@@ -1177,7 +1178,7 @@ msgstr ""
+ msgid "HH:MM, router time. Every 12 hours: at this time and twelve hours later."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:251
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:255
+ msgid "Host name"
+ msgstr ""
+ 
+@@ -1283,7 +1284,7 @@ msgstr ""
+ msgid "Invalid format. Use X.X.X.X/Y or IPv6/Y"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:191
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:195
+ msgid "Invalid host name: letters, digits and dashes only"
+ msgstr ""
+ 
+@@ -1343,7 +1344,7 @@ msgstr ""
+ msgid "Invalid IP address"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:190
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194
+ msgid "Invalid IPv4 address"
+ msgstr ""
+ 
+@@ -1355,7 +1356,7 @@ msgstr ""
+ msgid "Invalid JSON format"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:189
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193
+ msgid "Invalid MAC address"
+ msgstr ""
+ 
+@@ -1536,9 +1537,7 @@ msgstr ""
+ msgid "Invalid zone"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:250
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:355
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:401
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254
+ msgid "IP address"
+ msgstr ""
+ 
+@@ -1546,6 +1545,11 @@ msgstr ""
+ msgid "IP address 0.0.0.0 is not allowed"
+ msgstr ""
+ 
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:378
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:428
++msgid "IP addresses"
++msgstr ""
++
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1254
+ msgid "IPv6 addresses of this section's domains"
+ msgstr ""
+@@ -1660,9 +1664,9 @@ msgstr ""
+ msgid "Log Level"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:356
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:402
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:253
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:381
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:429
+ msgid "MAC address"
+ msgstr ""
+ 
+@@ -1715,6 +1719,10 @@ msgstr ""
+ msgid "Mixed Proxy user name"
+ msgstr ""
+ 
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158
++msgid "Mixed rules"
++msgstr ""
++
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:954
+ msgid "Monitored Interfaces"
+ msgstr ""
+@@ -1851,7 +1859,7 @@ msgstr ""
+ msgid "Not installed"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:353
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:374
+ msgid "Not on the network"
+ msgstr ""
+ 
+@@ -1936,7 +1944,7 @@ msgstr ""
+ msgid "Operation timed out"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:223
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:227
+ msgid "Optional"
+ msgstr ""
+ 
+@@ -2008,11 +2016,11 @@ msgstr ""
+ msgid "Pending"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:285
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293
+ msgid "Pin address"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247
+ msgid "Pin the address"
+ msgstr ""
+ 
+@@ -2107,11 +2115,11 @@ msgstr ""
+ msgid "Regular expression must not contain spaces or commas"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:301
+ msgid "Release"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:262
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:266
+ msgid "Release the static lease of this device? It will get an address from the pool."
+ msgstr ""
+ 
+@@ -2191,8 +2199,8 @@ msgstr ""
+ msgid "Router's own"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:358
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:404
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:385
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:431
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:34
+ msgid "Routing"
+ msgstr ""
+@@ -2237,7 +2245,7 @@ msgstr ""
+ msgid "same as now"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:256
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:260
+ msgid "Save"
+ msgstr ""
+ 
+@@ -2265,7 +2273,7 @@ msgstr ""
+ msgid "Search by address, section or list"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:389
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:416
+ msgid "Search by name, address or MAC"
+ msgstr ""
+ 
+@@ -2525,7 +2533,7 @@ msgstr ""
+ msgid "started by hand"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:290
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:298
+ msgid "Static"
+ msgstr ""
+ 
+@@ -2645,11 +2653,11 @@ msgstr ""
+ msgid "Text List"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197
+ msgid "The address is already given to another device"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:192
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:196
+ msgid "The address is outside the local networks"
+ msgstr ""
+ 
+@@ -2681,7 +2689,7 @@ msgstr ""
+ msgid "The connections the router is carrying right now. A closed connection is opened again by the application if it still needs it."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:245
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249
+ msgid "The device always gets this address from the router (a static DHCP lease, the same as in Network - DHCP and DNS). The change applies at once."
+ msgstr ""
+ 
+@@ -2717,7 +2725,7 @@ msgstr ""
+ msgid "The maximum difference in response times (ms) allowed when comparing servers"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:198
+ msgid "The name is already used by another device"
+ msgstr ""
+ 
+@@ -2738,8 +2746,8 @@ msgstr ""
+ msgid "The router clock is right"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:182
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:186
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:201
+ msgid "The router did not answer"
+ msgstr ""
+ 
+diff --git a/fe-app-netshift/locales/netshift.ru.po b/fe-app-netshift/locales/netshift.ru.po
+index 922951a4..28273e37 100644
+--- a/fe-app-netshift/locales/netshift.ru.po
++++ b/fe-app-netshift/locales/netshift.ru.po
+@@ -7,8 +7,8 @@ msgid ""
+ msgstr ""
+ "Project-Id-Version: NETSHIFT\n"
+ "Report-Msgid-Bugs-To: \n"
+-"POT-Creation-Date: 2026-11-05 11:21+0300\n"
+-"PO-Revision-Date: 2026-11-05 11:21+0300\n"
++"POT-Creation-Date: 2026-11-30 11:34+0300\n"
++"PO-Revision-Date: 2026-11-30 11:34+0300\n"
+ "Last-Translator: cergo666\n"
+ "Language-Team: none\n"
+ "Language: ru\n"
+@@ -1097,6 +1097,9 @@ msgstr "IP-адрес"
+ msgid "IP address 0.0.0.0 is not allowed"
+ msgstr "IP-адрес 0.0.0.0 не допускается"
+ 
++msgid "IP addresses"
++msgstr "IP-адреса"
++
+ msgid "IPv6 addresses of this section's domains"
+ msgstr "IPv6-адреса доменов этой секции"
+ 
+@@ -1220,6 +1223,9 @@ msgstr "Порт смешанного прокси"
+ msgid "Mixed Proxy user name"
+ msgstr "Имя пользователя Mixed Proxy"
+ 
++msgid "Mixed rules"
++msgstr "Разные правила"
++
+ msgid "Monitored Interfaces"
+ msgstr "Наблюдаемые интерфейсы"
+ 
+diff --git a/luci-app-netshift/po/ru/netshift.po b/luci-app-netshift/po/ru/netshift.po
+index 922951a4..28273e37 100644
+--- a/luci-app-netshift/po/ru/netshift.po
++++ b/luci-app-netshift/po/ru/netshift.po
+@@ -7,8 +7,8 @@ msgid ""
+ msgstr ""
+ "Project-Id-Version: NETSHIFT\n"
+ "Report-Msgid-Bugs-To: \n"
+-"POT-Creation-Date: 2026-11-05 11:21+0300\n"
+-"PO-Revision-Date: 2026-11-05 11:21+0300\n"
++"POT-Creation-Date: 2026-11-30 11:34+0300\n"
++"PO-Revision-Date: 2026-11-30 11:34+0300\n"
+ "Last-Translator: cergo666\n"
+ "Language-Team: none\n"
+ "Language: ru\n"
+@@ -1097,6 +1097,9 @@ msgstr "IP-адрес"
+ msgid "IP address 0.0.0.0 is not allowed"
+ msgstr "IP-адрес 0.0.0.0 не допускается"
+ 
++msgid "IP addresses"
++msgstr "IP-адреса"
++
+ msgid "IPv6 addresses of this section's domains"
+ msgstr "IPv6-адреса доменов этой секции"
+ 
+@@ -1220,6 +1223,9 @@ msgstr "Порт смешанного прокси"
+ msgid "Mixed Proxy user name"
+ msgstr "Имя пользователя Mixed Proxy"
+ 
++msgid "Mixed rules"
++msgstr "Разные правила"
++
+ msgid "Monitored Interfaces"
+ msgstr "Наблюдаемые интерфейсы"
+ 
+diff --git a/luci-app-netshift/po/templates/netshift.pot b/luci-app-netshift/po/templates/netshift.pot
+index 3e2933c7..f4d05f49 100644
+--- a/luci-app-netshift/po/templates/netshift.pot
++++ b/luci-app-netshift/po/templates/netshift.pot
+@@ -7,8 +7,8 @@ msgid ""
+ msgstr ""
+ "Project-Id-Version: NETSHIFT\n"
+ "Report-Msgid-Bugs-To: \n"
+-"POT-Creation-Date: 2026-11-05 08:21+0300\n"
+-"PO-Revision-Date: 2026-11-05 08:21+0300\n"
++"POT-Creation-Date: 2026-11-30 08:34+0300\n"
++"PO-Revision-Date: 2026-11-30 08:34+0300\n"
+ "Last-Translator: cergo666 <cergo666@ya.ru>\n"
+ "Language-Team: LANGUAGE <LL@li.org>\n"
+ "Language: \n"
+@@ -283,7 +283,7 @@ msgstr ""
+ msgid "Cache file path cannot be empty"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:258
+ msgid "Cancel"
+ msgstr ""
+ 
+@@ -302,7 +302,7 @@ msgstr ""
+ msgid "Chain the connection (double hop): this section's servers are reached through the outbound of the selected section. If the chain cannot be built, this section's traffic is rejected rather than sent directly."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247
+ msgid "Change the static lease"
+ msgstr ""
+ 
+@@ -366,7 +366,7 @@ msgstr ""
+ msgid "Checks passed"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:380
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:407
+ msgid "Choose how traffic of a device in your network is handled. A device can be sent completely through one section (all its traffic) or directly, ignoring the lists. The change is stored with the page's Save & Apply, like the other settings."
+ msgstr ""
+ 
+@@ -536,7 +536,7 @@ msgstr ""
+ msgid "days left"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162
+ msgid "Default (by the lists)"
+ msgstr ""
+ 
+@@ -565,8 +565,8 @@ msgstr ""
+ msgid "Dev"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:352
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:400
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:373
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:427
+ msgid "Device"
+ msgstr ""
+ 
+@@ -590,10 +590,11 @@ msgstr ""
+ msgid "DHCP has DNS server"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:277
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:283
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:289
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:403
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:281
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:288
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:297
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:430
+ msgid "DHCP lease"
+ msgstr ""
+ 
+@@ -605,7 +606,7 @@ msgstr ""
+ msgid "did not work, rolled back to"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:162
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:166
+ msgid "Direct (excluded from routing)"
+ msgstr ""
+ 
+@@ -812,7 +813,7 @@ msgstr ""
+ msgid "Duplicate this section"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:284
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:292
+ msgid "Dynamic"
+ msgstr ""
+ 
+@@ -821,7 +822,7 @@ msgstr ""
+ msgid "Dynamic List"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:291
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:299
+ msgid "Edit"
+ msgstr ""
+ 
+@@ -962,7 +963,7 @@ msgstr ""
+ msgid "Every week (Sunday)"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:165
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:169
+ msgid "Everything through: %s"
+ msgstr ""
+ 
+@@ -1177,7 +1178,7 @@ msgstr ""
+ msgid "HH:MM, router time. Every 12 hours: at this time and twelve hours later."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:251
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:255
+ msgid "Host name"
+ msgstr ""
+ 
+@@ -1283,7 +1284,7 @@ msgstr ""
+ msgid "Invalid format. Use X.X.X.X/Y or IPv6/Y"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:191
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:195
+ msgid "Invalid host name: letters, digits and dashes only"
+ msgstr ""
+ 
+@@ -1343,7 +1344,7 @@ msgstr ""
+ msgid "Invalid IP address"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:190
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194
+ msgid "Invalid IPv4 address"
+ msgstr ""
+ 
+@@ -1355,7 +1356,7 @@ msgstr ""
+ msgid "Invalid JSON format"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:189
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193
+ msgid "Invalid MAC address"
+ msgstr ""
+ 
+@@ -1536,9 +1537,7 @@ msgstr ""
+ msgid "Invalid zone"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:250
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:355
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:401
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:254
+ msgid "IP address"
+ msgstr ""
+ 
+@@ -1546,6 +1545,11 @@ msgstr ""
+ msgid "IP address 0.0.0.0 is not allowed"
+ msgstr ""
+ 
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:378
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:428
++msgid "IP addresses"
++msgstr ""
++
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:1254
+ msgid "IPv6 addresses of this section's domains"
+ msgstr ""
+@@ -1660,9 +1664,9 @@ msgstr ""
+ msgid "Log Level"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:356
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:402
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:253
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:381
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:429
+ msgid "MAC address"
+ msgstr ""
+ 
+@@ -1715,6 +1719,10 @@ msgstr ""
+ msgid "Mixed Proxy user name"
+ msgstr ""
+ 
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:158
++msgid "Mixed rules"
++msgstr ""
++
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/settings.js:954
+ msgid "Monitored Interfaces"
+ msgstr ""
+@@ -1851,7 +1859,7 @@ msgstr ""
+ msgid "Not installed"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:353
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:374
+ msgid "Not on the network"
+ msgstr ""
+ 
+@@ -1936,7 +1944,7 @@ msgstr ""
+ msgid "Operation timed out"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:223
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:227
+ msgid "Optional"
+ msgstr ""
+ 
+@@ -2008,11 +2016,11 @@ msgstr ""
+ msgid "Pending"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:285
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293
+ msgid "Pin address"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:243
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:247
+ msgid "Pin the address"
+ msgstr ""
+ 
+@@ -2107,11 +2115,11 @@ msgstr ""
+ msgid "Regular expression must not contain spaces or commas"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:293
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:301
+ msgid "Release"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:262
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:266
+ msgid "Release the static lease of this device? It will get an address from the pool."
+ msgstr ""
+ 
+@@ -2191,8 +2199,8 @@ msgstr ""
+ msgid "Router's own"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:358
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:404
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:385
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:431
+ #: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js:34
+ msgid "Routing"
+ msgstr ""
+@@ -2237,7 +2245,7 @@ msgstr ""
+ msgid "same as now"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:256
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:260
+ msgid "Save"
+ msgstr ""
+ 
+@@ -2265,7 +2273,7 @@ msgstr ""
+ msgid "Search by address, section or list"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:389
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:416
+ msgid "Search by name, address or MAC"
+ msgstr ""
+ 
+@@ -2525,7 +2533,7 @@ msgstr ""
+ msgid "started by hand"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:290
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:298
+ msgid "Static"
+ msgstr ""
+ 
+@@ -2645,11 +2653,11 @@ msgstr ""
+ msgid "Text List"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:193
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197
+ msgid "The address is already given to another device"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:192
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:196
+ msgid "The address is outside the local networks"
+ msgstr ""
+ 
+@@ -2681,7 +2689,7 @@ msgstr ""
+ msgid "The connections the router is carrying right now. A closed connection is opened again by the application if it still needs it."
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:245
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:249
+ msgid "The device always gets this address from the router (a static DHCP lease, the same as in Network - DHCP and DNS). The change applies at once."
+ msgstr ""
+ 
+@@ -2717,7 +2725,7 @@ msgstr ""
+ msgid "The maximum difference in response times (ms) allowed when comparing servers"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:194
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:198
+ msgid "The name is already used by another device"
+ msgstr ""
+ 
+@@ -2738,8 +2746,8 @@ msgstr ""
+ msgid "The router clock is right"
+ msgstr ""
+ 
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:182
+-#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:197
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:186
++#: ../luci-app-netshift/htdocs/luci-static/resources/view/netshift/devices.js:201
+ msgid "The router did not answer"
+ msgstr ""
+ 
+diff --git a/netshift/files/etc/config/netshift b/netshift/files/etc/config/netshift
+index 97086fc6..3d271e7e 100644
+--- a/netshift/files/etc/config/netshift
++++ b/netshift/files/etc/config/netshift
+@@ -73,6 +73,8 @@ config settings 'settings'
+         # release. Before downgrading to a version without this option, release
+         # it first (or run `nft delete table inet NetShiftGuard`).
+         option block_leaks '0'
++        # Stable timing spread in percent: 0 disables it; 15, 25 and 40 enable it.
++        option check_jitter '0'
+         #option latency_test_url 'https://www.gstatic.com/generate_204'
+         option enable_ipv6 '0'
+         #list routing_excluded_ips '192.168.1.3'
+diff --git a/netshift/files/usr/bin/netshift b/netshift/files/usr/bin/netshift
+index 4dd494c2..687a00bd 100755
+--- a/netshift/files/usr/bin/netshift
++++ b/netshift/files/usr/bin/netshift
+@@ -2972,8 +2972,9 @@ dnsmasq_restore() {
+ }
+ 
+ add_cron_job() {
+-    ## Future: make a check so that it doesn't recreate many times
+-    local community_lists remote_domain_lists remote_subnet_lists update_interval
++    local section="$1"
++    local community_lists remote_domain_lists remote_subnet_lists update_interval cron_job current_crontab
++    local list_job_pattern='^.* /usr/bin/netshift list_update$'
+     config_get community_lists "$section" "community_lists"
+     config_get remote_domain_lists "$section" "remote_domain_lists"
+     config_get remote_subnet_lists "$section" "remote_subnet_lists"
+@@ -3004,12 +3005,16 @@ add_cron_job() {
+     if [ -n "$community_lists" ] ||
+         [ -n "$remote_domain_lists" ] ||
+         [ -n "$remote_subnet_lists" ]; then
+-        remove_cron_job
+-        crontab -l | {
+-            cat
+-            echo "$cron_job"
+-        } | crontab -
+-        log "The cron job has been created: $cron_job"
++        current_crontab="$(crontab -l 2>/dev/null)"
++        [ "$(printf '%s\n' "$current_crontab" | grep "$list_job_pattern")" = "$cron_job" ] && return 0
++        if {
++            [ -z "$current_crontab" ] || printf '%s\n' "$current_crontab" | grep -v "$list_job_pattern"
++            printf '%s\n' "$cron_job"
++        } | crontab -; then
++            log "The cron job has been created: $cron_job"
++        else
++            log "Could not write the list update cron job" "error"
++        fi
+     fi
+ }
+ 
+@@ -3104,10 +3109,24 @@ jitter_device_salt() {
+         printf '%s' "$identity"
+     else
+         rm -f "$tmp"
+-        printf '%s' "$identity"
+     fi
+ }
+ 
++# URLTest intervals vary by router as well as by section.
++jitter_urltest_interval() {
++    local percent identity
++
++    percent="$(check_jitter_percent)"
++    if [ "$percent" != 0 ]; then
++        identity="$(jitter_device_salt)"
++        if [ -n "$identity" ]; then
++            jitter_duration "$1" "urltest:$identity:$2" "$percent"
++            return
++        fi
++    fi
++    printf '%s' "$1"
++}
++
+ # Move a minute by the jitter offset. The hour follows when the minute wraps.
+ # Prints "minute hour".
+ jitter_shift_clock() {
+@@ -3143,58 +3162,47 @@ get_subscription_cron_line_for_interval() {
+     15 | 25 | 40) ;;
+     *) percent=0 ;;
+     esac
+-    salt="cron:$1:$(jitter_device_salt 2> /dev/null)"
++    offset=0
++    if [ "$percent" != 0 ]; then
++        salt="$(jitter_device_salt 2>/dev/null)"
++        if [ -n "$salt" ]; then
++            if [ "$1" = 1d ]; then
++                offset="$(jitter_offset 60 "cron:$salt:${2:-$SUBSCRIPTION_UPDATE_TIME_DEFAULT}" "$percent")"
++            else
++                # Use the shortest recurrence as the bound for every job. At
++                # -7 the three-hour job starts on the hour; below it the hour
++                # would also have to change. Avoid the list update at :13.
++                offset="$(jitter_offset 30 "cron:$salt" "$percent")"
++                [ "$offset" -lt -7 ] && offset=-7
++                case "$offset" in
++                -4) offset=-3 ;;
++                6) offset=5 ;;
++                esac
++            fi
++        fi
++    fi
+ 
+     case "$1" in
+     "30m")
+-        if [ "$percent" = "0" ]; then
+-            echo "*/30 * * * * /usr/bin/netshift subscription_update 30m"
++        cron_minute=$(((offset + 60) % 60))
++        if [ "$offset" -eq 0 ]; then
++            cron_minute='*/30'
+         else
+-            offset="$(jitter_offset 30 "$salt" "$percent")"
+-            cron_minute=$(((0 + offset) % 60))
+-            [ "$cron_minute" -lt 0 ] && cron_minute=$((cron_minute + 60))
+-            echo "$cron_minute,$(((cron_minute + 30) % 60)) * * * * /usr/bin/netshift subscription_update 30m"
++            cron_minute="$cron_minute,$(((cron_minute + 30) % 60))"
+         fi
++        echo "$cron_minute * * * * /usr/bin/netshift subscription_update 30m"
+         ;;
+     "1h")
+-        if [ "$percent" = "0" ]; then
+-            echo "17 * * * * /usr/bin/netshift subscription_update 1h"
+-        else
+-            offset="$(jitter_offset 60 "$salt" "$percent")"
+-            # shellcheck disable=SC2086
+-            set -- $(jitter_shift_clock 17 0 "$offset")
+-            echo "$1 * * * * /usr/bin/netshift subscription_update 1h"
+-        fi
++        echo "$((17 + offset)) * * * * /usr/bin/netshift subscription_update 1h"
+         ;;
+     "3h")
+-        if [ "$percent" = "0" ]; then
+-            echo "7 */3 * * * /usr/bin/netshift subscription_update 3h"
+-        else
+-            offset="$(jitter_offset 60 "$salt" "$percent")"
+-            # shellcheck disable=SC2086
+-            set -- $(jitter_shift_clock 7 0 "$offset")
+-            echo "$1 */3 * * * /usr/bin/netshift subscription_update 3h"
+-        fi
++        echo "$((7 + offset)) */3 * * * /usr/bin/netshift subscription_update 3h"
+         ;;
+     "6h")
+-        if [ "$percent" = "0" ]; then
+-            echo "24 */6 * * * /usr/bin/netshift subscription_update 6h"
+-        else
+-            offset="$(jitter_offset 60 "$salt" "$percent")"
+-            # shellcheck disable=SC2086
+-            set -- $(jitter_shift_clock 24 0 "$offset")
+-            echo "$1 */6 * * * /usr/bin/netshift subscription_update 6h"
+-        fi
++        echo "$((24 + offset)) */6 * * * /usr/bin/netshift subscription_update 6h"
+         ;;
+     "12h")
+-        if [ "$percent" = "0" ]; then
+-            echo "40 */12 * * * /usr/bin/netshift subscription_update 12h"
+-        else
+-            offset="$(jitter_offset 60 "$salt" "$percent")"
+-            # shellcheck disable=SC2086
+-            set -- $(jitter_shift_clock 40 0 "$offset")
+-            echo "$1 */12 * * * /usr/bin/netshift subscription_update 12h"
+-        fi
++        echo "$((40 + offset)) */12 * * * /usr/bin/netshift subscription_update 12h"
+         ;;
+     "1d")
+         # Optional $2: HH:MM to run at (default SUBSCRIPTION_UPDATE_TIME_DEFAULT).
+@@ -3208,7 +3216,6 @@ get_subscription_cron_line_for_interval() {
+         cron_minute="${cron_time##*:}"
+         cron_minute="${cron_minute#0}"
+         if [ "$percent" != "0" ]; then
+-            offset="$(jitter_offset 60 "$salt:$cron_time" "$percent")"
+             # shellcheck disable=SC2086
+             set -- $(jitter_shift_clock "${cron_minute:-0}" "${cron_hour:-0}" "$offset")
+             cron_minute="$1"
+@@ -3300,13 +3307,16 @@ sync_subscription_cron_jobs() {
+         esac
+ 
+         printf '%s\n' "$cron_job" >> "$desired_crontab"
+-        log "The subscription cron job has been created: $cron_job"
+     done
+ 
+     # Do not rewrite the persistent crontab on every apply when its contents
+     # are already current. Some OpenWrt overlays are flash-backed.
+     if ! cmp -s "$current_crontab" "$desired_crontab"; then
+-        crontab - < "$desired_crontab"
++        if crontab - < "$desired_crontab"; then
++            log "Updated the subscription cron jobs"
++        else
++            log "Could not write the subscription cron jobs" "error"
++        fi
+     fi
+     rm -f "$current_crontab" "$desired_crontab"
+ 
+@@ -3325,7 +3335,7 @@ cron_number() {
+ }
+ 
+ # True when a cron field (minute or hour) fires at the given number: "*", "*/N",
+-# or that exact number (leading zeros allowed). Anything else (lists, ranges)
++# an exact number or a comma-separated list. Anything else (e.g. ranges)
+ # counts as a match, so the collision warning errs on the side of speaking up.
+ # $2 has no leading zero.
+ cron_field_matches() {
+@@ -3344,6 +3354,10 @@ cron_field_matches() {
+         [ "$step" -eq 0 ] && return 0
+         [ $((value % step)) -eq 0 ]
+         ;;
++    *,*)
++        cron_field_matches "${field%%,*}" "$value" ||
++            cron_field_matches "${field#*,}" "$value"
++        ;;
+     *[!0-9]*) return 0 ;;
+     *) [ "$(cron_number "$field")" = "$value" ] ;;
+     esac
+@@ -5022,7 +5036,7 @@ configure_outbound_handler() {
+             config_get urltest_proxy_links "$section" "urltest_proxy_links"
+             config_get udp_over_tcp "$section" "enable_udp_over_tcp"
+             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
+-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
++            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
+             config_get urltest_tolerance "$section" "urltest_tolerance" 50
+             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
+ 
+@@ -5076,7 +5090,7 @@ configure_outbound_handler() {
+             config_get urltest_text_links "$section" "urltest_proxy_links_text"
+             config_get udp_over_tcp "$section" "enable_udp_over_tcp"
+             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
+-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
++            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
+             config_get urltest_tolerance "$section" "urltest_tolerance" 50
+             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
+ 
+@@ -5113,7 +5127,7 @@ configure_outbound_handler() {
+                 subscription_outbound_feeds_json
+ 
+             config_get urltest_check_interval "$section" "urltest_check_interval" "3m"
+-            urltest_check_interval="$(jitter_duration "$urltest_check_interval" "urltest:${section}" "$(check_jitter_percent)")"
++            urltest_check_interval="$(jitter_urltest_interval "$urltest_check_interval" "$section")"
+             config_get urltest_tolerance "$section" "urltest_tolerance" 50
+             config_get urltest_testing_url "$section" "urltest_testing_url" "$LATENCY_TEST_URL_DEFAULT"
+             # Grouping mode (task-044): off | country | prefix. The new
+diff --git a/tests/entrypoint.sh b/tests/entrypoint.sh
+index 0ba2207a..35507ace 100755
+--- a/tests/entrypoint.sh
++++ b/tests/entrypoint.sh
+@@ -9657,6 +9657,37 @@ fi
+     fi
+ )
+ 
++# Exercise the real offset, with all recurring jobs enabled on the same router.
++(
++    eval "$(awk '/^jitter_offset\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$LIB/helpers.sh")"
++    check_jitter_percent() { printf '%s' "$jitter_percent"; }
++    jitter_device_salt() { printf '%s' "$router"; }
++    collision=0
++    for jitter_percent in 15 25 40; do
++        for router in $(seq 1 100); do
++            fired=" 13 "
++            for iv in 30m 1h 3h 6h 12h; do
++                line="$(get_subscription_cron_line_for_interval "$iv")"
++                minutes="${line%% *}"
++                case "$minutes" in
++                    '*/30') minutes='0,30' ;;
++                esac
++                for minute in $(printf '%s' "$minutes" | tr ',' ' '); do
++                    case "$fired" in
++                        *" $minute "*) collision=1 ;;
++                    esac
++                    fired="$fired$minute "
++                done
++            done
++        done
++    done
++    if [ "$collision" -eq 0 ] && cron_field_matches '58,28' 28 && ! cron_field_matches '58,28' 13; then
++        echo 'subcron:jitter-no-recurring-collisions:OK'
++    else
++        echo 'subcron:jitter-no-recurring-collisions:FAIL'
++    fi
++)
++
+ # ── The jobs never share a minute ─────────────────────────────────
+ # Two jobs firing in the same minute would run two subscription_update processes
+ # side by side, and those race on the pending-apply marker and on the sing-box

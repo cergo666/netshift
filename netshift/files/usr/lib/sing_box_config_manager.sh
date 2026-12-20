@@ -1482,6 +1482,13 @@ sing_box_cm_xhttp_extra_ignored() {
 #   reality_short_id: string, Reality short ID (optional)
 #   reality_mlkem: string, "true"/"false" writes `support_x25519mlkem768` into the Reality
 #       block (sing-box-extended only; the caller gates it on the core) (optional)
+#   fragment: string, "true" writes `fragment: true` (ClientHello TCP split) (optional)
+#   record_fragment: string, "true" writes `record_fragment: true` (ClientHello rewritten
+#       into TLS records of 11-23 bytes) (optional)
+#   curve_preferences: string, JSON array written as `curve_preferences` (the no-MLKEM
+#       cure; the caller gates it on a core that knows the field) (optional, empty = off)
+#   spoof_sni: string, a whitelisted SNI for the forged-ClientHello mask (`spoof`;
+#       sing-box >= 1.14 and root required; the caller gates it) (optional, empty = off)
 # Outputs:
 #   Writes updated JSON configuration to stdout
 # Example:
@@ -1500,6 +1507,10 @@ sing_box_cm_set_tls_for_outbound() {
     local reality_public_key="$7"
     local reality_short_id="$8"
     local reality_mlkem="${9:-}"
+    local fragment="${10:-}"
+    local record_fragment="${11:-}"
+    local curve_preferences="${12:-}"
+    local spoof_sni="${13:-}"
 
     echo "$config" | jq \
         --arg tag "$tag" \
@@ -1510,6 +1521,11 @@ sing_box_cm_set_tls_for_outbound() {
         --arg utls_fingerprint "$utls_fingerprint" \
         --arg reality_public_key "$reality_public_key" \
         --arg reality_short_id "$reality_short_id" \
+        --arg fragment "$fragment" \
+        --arg record_fragment "$record_fragment" \
+        --arg curve_preferences "$curve_preferences" \
+        --arg spoof_sni "$spoof_sni" \
+        --arg spoof_method "${SB_TLS_SPOOF_METHOD:-wrong-sequence}" \
         '.outbounds |= map(
             if .tag == $tag then
                 . + {
@@ -1534,6 +1550,10 @@ sing_box_cm_set_tls_for_outbound() {
                                elif $reality_mlkem == "false" then {support_x25519mlkem768: false}
                                else {} end)
                         } else {} end)
+                        + (if $fragment == "true" then {fragment: true} else {} end)
+                        + (if $record_fragment == "true" then {record_fragment: true} else {} end)
+                        + (if $curve_preferences != "" then {curve_preferences: ($curve_preferences | fromjson)} else {} end)
+                        + (if $spoof_sni != "" then {spoof: $spoof_sni, spoof_method: $spoof_method} else {} end)
                     )
                 }
             else

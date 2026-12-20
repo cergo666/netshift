@@ -1,5 +1,6 @@
 "use strict";
 "require form";
+"require fs";
 "require uci";
 "require ui";
 "require baseclass";
@@ -24,7 +25,9 @@ function createSettingsContent(section) {
   section.tab(
     "network",
     _("Network"),
-    _("Source and output interfaces, Bad WAN interface monitoring and devices excluded from routing"),
+    _(
+      "Source and output interfaces, Bad WAN interface monitoring and devices excluded from routing",
+    ),
   );
   section.tab(
     "lists",
@@ -34,12 +37,16 @@ function createSettingsContent(section) {
   section.tab(
     "yacd",
     _("Dashboard"),
-    _("Dashboard tiles, YACD web dashboard access and remote-access protection"),
+    _(
+      "Dashboard tiles, YACD web dashboard access and remote-access protection",
+    ),
   );
   section.tab(
     "advanced",
     _("Advanced"),
-    _("Protocol toggles, file paths and logging. Block DoH only after switching upstream DNS to UDP or DoT."),
+    _(
+      "Protocol toggles, file paths and logging. Block DoH only after switching upstream DNS to UDP or DoT.",
+    ),
   );
 
   // --- DNS tab ---
@@ -188,7 +195,9 @@ function createSettingsContent(section) {
         : server.slice(0, cut).toLowerCase() + server.slice(cut);
     };
     const presetLabel = (server) =>
-      main.DNS_POOL_PRESETS[server] || main.DNS_POOL_PRESETS[lowerHost(server)] || "";
+      main.DNS_POOL_PRESETS[server] ||
+      main.DNS_POOL_PRESETS[lowerHost(server)] ||
+      "";
     // a quieter line under a name (not cbi-value-description: themes put a help icon in front of it)
     const quiet = "opacity:.75;font-size:90%";
     const cellStyle = "vertical-align:middle;padding:.3em .5em";
@@ -254,7 +263,8 @@ function createSettingsContent(section) {
 
       // how it was measured: if the temporary sing-box could not start, the server was
       // asked from the router even though its route says "tunnel"
-      const how = result.via === "tunnel" ? _("via the tunnel") : _("from the router");
+      const how =
+        result.via === "tunnel" ? _("via the tunnel") : _("from the router");
 
       return `${result.ms} ${_("ms")} (${how})`;
     };
@@ -276,38 +286,46 @@ function createSettingsContent(section) {
       body.replaceChildren(
         ...widget.rows.map((row, index) =>
           E("tr", { class: "tr" }, [
-            E("td", { class: "td", style: cellStyle, "data-title": _("Server") }, [
-              presetLabel(row.server)
-                ? E("div", {}, [
-                    presetLabel(row.server),
-                    index === 0 ? mainMark : "",
-                  ])
-                : "",
-              E(
-                presetLabel(row.server) ? "div" : "span",
-                {
-                  style: presetLabel(row.server)
-                    ? `${quiet};word-break:break-all`
-                    : "word-break:break-all",
-                },
-                row.server,
-              ),
-              !presetLabel(row.server) && index === 0 ? mainMark : "",
-            ]),
-            E("td", { class: "td", style: cellStyle, "data-title": _("Route") }, [
-              E(
-                "select",
-                {
-                  class: "cbi-input-select",
-                  change: (ev) => {
-                    row.route = ev.target.value;
-                    delete times[row.server];
-                    redraw();
+            E(
+              "td",
+              { class: "td", style: cellStyle, "data-title": _("Server") },
+              [
+                presetLabel(row.server)
+                  ? E("div", {}, [
+                      presetLabel(row.server),
+                      index === 0 ? mainMark : "",
+                    ])
+                  : "",
+                E(
+                  presetLabel(row.server) ? "div" : "span",
+                  {
+                    style: presetLabel(row.server)
+                      ? `${quiet};word-break:break-all`
+                      : "word-break:break-all",
                   },
-                },
-                routeOptions(row.route),
-              ),
-            ]),
+                  row.server,
+                ),
+                !presetLabel(row.server) && index === 0 ? mainMark : "",
+              ],
+            ),
+            E(
+              "td",
+              { class: "td", style: cellStyle, "data-title": _("Route") },
+              [
+                E(
+                  "select",
+                  {
+                    class: "cbi-input-select",
+                    change: (ev) => {
+                      row.route = ev.target.value;
+                      delete times[row.server];
+                      redraw();
+                    },
+                  },
+                  routeOptions(row.route),
+                ),
+              ],
+            ),
             E(
               "td",
               {
@@ -399,9 +417,7 @@ function createSettingsContent(section) {
 
           results.forEach((result) => {
             times[result.server] =
-              result.ms === null
-                ? null
-                : { ms: result.ms, via: result.via };
+              result.ms === null ? null : { ms: result.ms, via: result.via };
           });
           status.textContent = results.length
             ? ""
@@ -481,10 +497,14 @@ function createSettingsContent(section) {
         ]),
       ]),
       // the button is not in the header row: the themes hide that row on a narrow screen
-      E("div", { style: "margin-top:.5em;display:flex;align-items:center;gap:.5em;flex-wrap:wrap" }, [
-        refreshButton,
-        status,
-      ]),
+      E(
+        "div",
+        {
+          style:
+            "margin-top:.5em;display:flex;align-items:center;gap:.5em;flex-wrap:wrap",
+        },
+        [refreshButton, status],
+      ),
       E("div", { style: "margin-top:.5em;max-width:28em" }, [pickerNode]),
       problem,
     ]);
@@ -496,9 +516,7 @@ function createSettingsContent(section) {
   // made in isValid() itself (a false answer stops the save), and its message is shown under
   // the table.
   o.isValid = function (section_id) {
-    const servers = (this.rows || [])
-      .map((row) => row.server)
-      .filter(Boolean);
+    const servers = (this.rows || []).map((row) => row.server).filter(Boolean);
     const valid = !servers.length || Boolean(main.dnsServersToOptions(servers));
 
     if (this.problemNode) {
@@ -666,7 +684,9 @@ function createSettingsContent(section) {
     form.ListValue,
     "dns_client_subnet_interface",
     _("WAN interface for the EDNS Client Subnet"),
-    _("With several WAN interfaces choose the one whose address represents you. Automatic uses the first working one."),
+    _(
+      "With several WAN interfaces choose the one whose address represents you. Automatic uses the first working one.",
+    ),
   );
   o.depends("dns_client_subnet_auto", "1");
   o.value("", _("Automatic (first working)"));
@@ -1066,7 +1086,9 @@ function createSettingsContent(section) {
     form.Value,
     "auto_update_time",
     _("Time of the check"),
-    _("HH:MM, router time. Every 12 hours: at this time and twelve hours later."),
+    _(
+      "HH:MM, router time. Every 12 hours: at this time and twelve hours later.",
+    ),
   );
   o.depends({ auto_update: "1", auto_update_interval: "12h" });
   o.depends({ auto_update: "1", auto_update_interval: "1d" });
@@ -1093,7 +1115,9 @@ function createSettingsContent(section) {
 
     main.NetShiftShellMethods.getAutoUpdateStatus()
       .then((reply) => {
-        const lines = reply.success ? main.describeAutoUpdateState(reply.data) : [];
+        const lines = reply.success
+          ? main.describeAutoUpdateState(reply.data)
+          : [];
 
         result.replaceChildren(
           ...(lines.length
@@ -1300,7 +1324,9 @@ function createSettingsContent(section) {
     form.Flag,
     "enable_ipv6",
     _("Enable IPv6 Support"),
-    _("Enable IPv6 TProxy routing, IPv6 DNS inbound, and IPv6 FakeIP support.") +
+    _(
+      "Enable IPv6 TProxy routing, IPv6 DNS inbound, and IPv6 FakeIP support.",
+    ) +
       " " +
       _("Use this only when the router has working IPv6 connectivity."),
   );
@@ -1350,6 +1376,67 @@ function createSettingsContent(section) {
   );
   o.default = "0";
   o.rmempty = false;
+
+  // Panic mode: the master "everything direct" switch. The UCI flag is managed
+  // by `netshift panic on|off` (which takes a snapshot and runs the full stop
+  // path), so the widget only displays and toggles it via the CLI, never by
+  // writing the option directly.
+  o = section.taboption(
+    "advanced",
+    form.DummyValue,
+    "panic_mode",
+    _("Panic mode (everything direct)"),
+    _(
+      "The master switch: takes NetShift out of the network entirely (traffic goes directly, as if NetShift were not installed) while keeping the configuration. A snapshot is taken on switching on; 'netshift panic off' brings the service back. Survives reboots.",
+    ),
+  );
+  o.ucisection = "settings";
+  o.textvalue = function (section_id) {
+    return fs
+      .exec("/usr/bin/netshift", ["panic", "status"])
+      .then((res) => {
+        let panic_on = false;
+        try {
+          panic_on = JSON.parse(res.stdout).panic === true;
+        } catch (e) {
+          return E("em", {}, _("unknown"));
+        }
+        const button = E(
+          "button",
+          {
+            class: panic_on
+              ? "btn cbi-button cbi-button-apply"
+              : "btn cbi-button cbi-button-remove",
+            click: ui.createHandlerFn(this, () =>
+              fs
+                .exec("/usr/bin/netshift", ["panic", panic_on ? "off" : "on"])
+                .then(() => location.reload())
+                .catch(() =>
+                  ui.addNotification(
+                    null,
+                    E(
+                      "p",
+                      {},
+                      panic_on
+                        ? _("NetShift could not be brought back")
+                        : _("Panic mode could not be switched on"),
+                    ),
+                  ),
+                ),
+            ),
+          },
+          panic_on ? _("Restore NetShift") : _("Take NetShift out"),
+        );
+        return E("div", {}, [
+          panic_on ? _("ON — NetShift is out of the network") : _("off"),
+          " ",
+          button,
+        ]);
+      })
+      .catch(() => E("em", {}, _("unknown")));
+  };
+  o.write = function () {};
+  o.remove = function () {};
 
   o = section.taboption(
     "advanced",
@@ -1486,7 +1573,6 @@ function createSettingsContent(section) {
   o.value("panic", "Panic");
   o.default = "warn";
   o.rmempty = false;
-
 }
 
 const EntryPoint = {

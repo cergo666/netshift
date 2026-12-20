@@ -1,0 +1,353 @@
+diff --git a/README.md b/README.md
+index 623a69d0..8903fa73 100644
+--- a/README.md
++++ b/README.md
+@@ -347,6 +347,8 @@ uci set netshift.settings.latency_test_url='https://cp.cloudflare.com/generate_2
+ uci commit netshift
+ ```
+ 
++**Исходящие соединения с проброшенного IPv4-порта.** По умолчанию действуют обычные правила маршрутизации. Если игре или другому P2P-приложению нужен прямой WAN с порта проброса или UPnP, задайте `uci set netshift.settings.dnat_bypass=1`, затем `uci commit netshift` и перезапустите сервис. Опция пропускает напрямую все IPv4-соединения с соответствующей пары адреса и исходного порта, в том числе в проксируемые подсети и на порты из списка `proxy_only_*`. Устройства с `fully_routed_ips`, FakeIP и DoH при включённой блокировке сохраняют свой маршрут. Ответы на входящие проброшенные соединения по-прежнему обрабатывает conntrack.
++
+ **Отключение kill switch.** Опция держит DNS на DNS-inbound sing-box, пока тот не поднялся, и оставляет таблицу `NetShiftGuard` активной. Поэтому после ручной остановки сервиса (`service netshift stop`) DNS и проксируемый трафик останутся заблокированными, а если watchdog перестанет перезапускать sing-box после нескольких падений подряд — это состояние сохранится. Чтобы вернуть прямой интернет, выключите опцию и перезапустите сервис:
+ 
+ ```sh
+@@ -355,7 +357,7 @@ uci commit netshift
+ /etc/init.d/netshift restart
+ ```
+ 
+-Kill switch блокирует только то, что NetShift сам отправил бы в туннель. Локальные и служебные адреса (`192.168.0.0/16`, `10.0.0.0/8` и т. п.), IPv4-сессии с проброшенных портов (DNAT), адреса и устройства из bypass, а при `exclude_ntp` и NTP идут напрямую и с включённой опцией, как и без неё. Проброшенные IPv6-порты этим правилом пока не охвачены.
++Kill switch блокирует только то, что NetShift сам отправил бы в туннель. Локальные и служебные адреса (`192.168.0.0/16`, `10.0.0.0/8` и т. п.), ответы на входящие DNAT-сессии, адреса и устройства из bypass, а при `exclude_ntp` и NTP идут напрямую и с включённой опцией, как и без неё. При включённом `dnat_bypass` kill switch сохраняет те же исключения для исходящих IPv4-соединений с проброшенных портов.
+ 
+ При удалении и при обновлении пакета kill switch снимается сам (prerm возвращает DNS и удаляет таблицу `NetShiftGuard`), иначе роутер остался бы без DNS до ручного запуска сервиса. Настройка при обновлении сохраняется, и следующий старт сервиса снова включает блокировку. Смена ядра sing-box из веб-интерфейса и `install.sh` снимают блокировку на время загрузки пакетов, если без этого до репозитория не достучаться, и возвращают её при следующем старте сервиса.
+ 
+diff --git a/netshift/files/etc/config/netshift b/netshift/files/etc/config/netshift
+index 97086fc6..f96b5552 100644
+--- a/netshift/files/etc/config/netshift
++++ b/netshift/files/etc/config/netshift
+@@ -73,6 +73,8 @@ config settings 'settings'
+         # release. Before downgrading to a version without this option, release
+         # it first (or run `nft delete table inet NetShiftGuard`).
+         option block_leaks '0'
++        # Opt in to direct IPv4 egress from ports forwarded to LAN clients.
++        option dnat_bypass '0'
+         #option latency_test_url 'https://www.gstatic.com/generate_204'
+         option enable_ipv6 '0'
+         #list routing_excluded_ips '192.168.1.3'
+diff --git a/netshift/files/usr/bin/netshift b/netshift/files/usr/bin/netshift
+index adc4d36b..5c0388bb 100755
+--- a/netshift/files/usr/bin/netshift
++++ b/netshift/files/usr/bin/netshift
+@@ -1983,7 +1983,8 @@ monitor_sing_box() {
+             # restart of the service: the configuration is read anew before every look.
+             config_load "$NETSHIFT_CONFIG"
+             # Games open and close UPnP ports on their own.
+-            nft_sync_dnat_sets
++            config_get_bool dnat_bypass settings dnat_bypass 0
++            [ "$dnat_bypass" -eq 0 ] || nft_sync_dnat_sets
+             if [ $((now - priority_last)) -ge "$(priority_check_interval)" ]; then
+                 priority_last="$now"
+                 priority_check_sections
+@@ -2665,40 +2666,45 @@ create_nft_rules() {
+     nft add chain inet "$NFT_TABLE_NAME" proxy '{ type filter hook prerouting priority -100; policy accept; }'
+ 
+     nft add rule inet "$NFT_TABLE_NAME" mangle ct status dnat return
+-    # Sessions that a LAN host opens itself from a forwarded (port forward or UPnP) port.
+-    # Only that source port is returned, and only on a LAN interface. FakeIP and, when
+-    # block_doh is on, the DoH resolvers stay marked: an unmarked packet to a FakeIP
+-    # address is lost. A fully_routed device is not pulled out of the tunnel — its other
+-    # flows are still marked by source; this port has to stay direct or the peer that
+-    # connected to the WAN address cannot match the reply.
+-    log "Forwarded-port sessions stay direct (port forward, UPnP)"
+-    if nft_create_dnat_sets "$NFT_TABLE_NAME"; then
+-    local dnat_block_doh dnat_doh4=""
+-    # Gather the stronger whole-device routes without inserting their mark rules;
+-    # the port bypass below excludes these sources as nft_add_port_rules does.
+-    NFT_FULLY_ROUTED_V4=""
+-    NFT_FULLY_ROUTED_V6=""
+-    NFT_FULLY_ROUTED_COLLECT_ONLY=1
+-    foreach_active_section _nft_mark_fully_routed_ips_for_section "section"
+-    NFT_FULLY_ROUTED_COLLECT_ONLY=0
+-    config_get_bool dnat_block_doh "settings" "block_doh" 0
+-    if [ "$dnat_block_doh" -eq 1 ]; then
+-        # shellcheck disable=SC2086
+-        dnat_doh4="$(echo $DOH_BLOCK_IPV4_CIDRS | tr ' ' ',' | sed 's/,/, /g')"
+-    fi
+-    set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . tcp sport "@$NFT_DNAT_TCP_SET_NAME" \
+-        ip daddr != "$SB_FAKEIP_INET4_RANGE"
+-    [ -z "$NFT_FULLY_ROUTED_V4" ] || set -- "$@" ip saddr != "{ $NFT_FULLY_ROUTED_V4 }"
+-    [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
+-    nft add rule inet "$NFT_TABLE_NAME" mangle "$@" counter return
+-    set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . udp sport "@$NFT_DNAT_UDP_SET_NAME" \
+-        ip daddr != "$SB_FAKEIP_INET4_RANGE"
+-    [ -z "$NFT_FULLY_ROUTED_V4" ] || set -- "$@" ip saddr != "{ $NFT_FULLY_ROUTED_V4 }"
+-    [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
+-    nft add rule inet "$NFT_TABLE_NAME" mangle "$@" counter return
+-    nft_sync_dnat_sets force || log "Could not fill forwarded-port sets" "error"
+-    else
+-        log "Forwarded-port sets were not created; those sessions stay proxied" "error"
++    # Allow explicitly opted-in LAN source address/port pairs to stay direct.
++    # Fully routed devices, FakeIP and blocked DoH destinations retain priority.
++    local dnat_bypass dnat_block_doh dnat_doh4="" dnat_rc=0
++    config_get_bool dnat_bypass settings dnat_bypass 0
++    if [ "$dnat_bypass" -eq 1 ]; then
++        if nft_create_dnat_sets "$NFT_TABLE_NAME"; then
++            NFT_FULLY_ROUTED_COLLECT_ONLY=1
++            NFT_FULLY_ROUTED_V4=""
++            NFT_FULLY_ROUTED_V6=""
++            foreach_active_section _nft_mark_fully_routed_ips_for_section section
++            config_get_bool dnat_block_doh settings block_doh 0
++            if [ "$dnat_block_doh" -eq 1 ]; then
++                # shellcheck disable=SC2086
++                dnat_doh4="$(echo $DOH_BLOCK_IPV4_CIDRS | tr ' ' ',' | sed 's/,/, /g')"
++            fi
++            local proto dnat_set
++            for proto in tcp udp; do
++                case "$proto" in
++                    tcp) dnat_set="$NFT_DNAT_TCP_SET_NAME" ;;
++                    udp) dnat_set="$NFT_DNAT_UDP_SET_NAME" ;;
++                esac
++                set -- iifname "@$NFT_INTERFACE_SET_NAME" ip saddr . "$proto" sport "@$dnat_set" \
++                    ip daddr != "$SB_FAKEIP_INET4_RANGE"
++                [ -z "$NFT_FULLY_ROUTED_V4" ] || set -- "$@" ip saddr != "{ $NFT_FULLY_ROUTED_V4 }"
++                [ -z "$dnat_doh4" ] || set -- "$@" ip daddr != "{ $dnat_doh4 }"
++                nft add rule inet "$NFT_TABLE_NAME" mangle "$@" counter return || dnat_rc=1
++            done
++            # Later port rules must see the regular whole-device routing state.
++            NFT_FULLY_ROUTED_COLLECT_ONLY=0
++            NFT_FULLY_ROUTED_V4=""
++            NFT_FULLY_ROUTED_V6=""
++            if [ "$dnat_rc" -ne 0 ] || ! nft_sync_dnat_sets force; then
++                log "Could not enable forwarded-port bypass" "error"
++            else
++                log "Forwarded-port bypass enabled: matching LAN source ports can use the WAN directly" "warn"
++            fi
++        else
++            log "Forwarded-port sets were not created; those sessions stay proxied" "error"
++        fi
+     fi
+     # A packet to an address of the router itself (its external IP or DDNS name, reached from the
+     # LAN) is not for the tunnel: with a global proxy, or a device that is fully routed, it would
+diff --git a/netshift/files/usr/lib/kill_switch.sh b/netshift/files/usr/lib/kill_switch.sh
+index c07ac34b..8a80ed9a 100644
+--- a/netshift/files/usr/lib/kill_switch.sh
++++ b/netshift/files/usr/lib/kill_switch.sh
+@@ -36,10 +36,8 @@
+ # packet that NetShift sends directly on purpose would be dropped for good, not
+ # just during a restart.
+ #
+-# Not mirrored: the forwarded-port return (LAN address . forwarded sport, except
+-# FakeIP and DoH). During a restart a flow from that port toward a proxied
+-# network or a FakeIP address is still dropped. That is the same window as
+-# before the return existed; extending the guard to those pairs is separate.
++# When settings.dnat_bypass is on, the forwarded-port return is mirrored in the
++# guard. FakeIP, blocked DoH and fully routed sources are excluded in both.
+ #
+ # The rebuild swaps the table structure in ONE nft transaction and then loads
+ # the subnets in chunks (a single transaction with tens of thousands of elements
+@@ -351,7 +349,7 @@ kill_switch_apply() {
+ 
+     local tmp data_sub4 data_sub6 data_byp4 data_byp6 data_src4 data_src6
+     local data_bsrc4 data_bsrc6 data_lan data_dnat_tcp data_dnat_udp program
+-    local v6=0 mark_all=0 block_doh=0 exclude_ntp=0 rc=0 dnat_doh4="" dnat_source_exclusion=""
++    local v6=0 mark_all=0 block_doh=0 exclude_ntp=0 rc=0 dnat_doh4="" dnat_bypass=0
+     local interface source_network_interfaces lan="iifname @$NFT_GUARD_INTERFACE_SET_NAME "
+ 
+     # A private scratch directory per call: a start and a monitor recovery may
+@@ -399,15 +397,18 @@ kill_switch_apply() {
+     kill_switch_collect_bypass_sources "$data_bsrc4" "$data_bsrc6"
+     : > "$data_dnat_tcp"
+     : > "$data_dnat_udp"
+-    while read -r proto addr port; do
+-        [ -n "$port" ] || continue
+-        case "$proto" in
+-        tcp) printf '%s . %s\n' "$addr" "$port" >> "$data_dnat_tcp" ;;
+-        udp) printf '%s . %s\n' "$addr" "$port" >> "$data_dnat_udp" ;;
+-        esac
+-    done <<EOF
++    config_get_bool dnat_bypass settings dnat_bypass 0
++    if [ "$dnat_bypass" -eq 1 ]; then
++        while read -r proto addr port; do
++            [ -n "$port" ] || continue
++            case "$proto" in
++            tcp) printf '%s . %s\n' "$addr" "$port" >> "$data_dnat_tcp" ;;
++            udp) printf '%s . %s\n' "$addr" "$port" >> "$data_dnat_udp" ;;
++            esac
++        done <<EOF
+ $(nft_dnat_pairs 2>/dev/null | awk '!seen[$0]++')
+ EOF
++    fi
+ 
+     : > "$data_lan"
+     config_get source_network_interfaces "settings" "source_network_interfaces" "br-lan"
+@@ -467,10 +468,10 @@ EOF
+         echo "        meta mark & $NFT_FAKEIP_MARK == $NFT_FAKEIP_MARK accept"
+         # Not marked by design (mangle returns these first) — never dropped.
+         echo "        ct status dnat accept"
+-        dnat_source_exclusion=""
+-        [ "$mark_all" -eq 1 ] || dnat_source_exclusion="ip saddr != @$NFT_GUARD_SOURCE_SET_NAME"
+-        echo "        ${lan}ip saddr . tcp sport @$NFT_GUARD_DNAT_TCP_SET_NAME $dnat_source_exclusion ip daddr != $SB_FAKEIP_INET4_RANGE ${dnat_doh4:+ip daddr != $dnat_doh4 }accept"
+-        echo "        ${lan}ip saddr . udp sport @$NFT_GUARD_DNAT_UDP_SET_NAME $dnat_source_exclusion ip daddr != $SB_FAKEIP_INET4_RANGE ${dnat_doh4:+ip daddr != $dnat_doh4 }accept"
++        if [ "$dnat_bypass" -eq 1 ]; then
++            echo "        ${lan}ip saddr . tcp sport @$NFT_GUARD_DNAT_TCP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME ip daddr != $SB_FAKEIP_INET4_RANGE ${dnat_doh4:+ip daddr != $dnat_doh4 }accept"
++            echo "        ${lan}ip saddr . udp sport @$NFT_GUARD_DNAT_UDP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME ip daddr != $SB_FAKEIP_INET4_RANGE ${dnat_doh4:+ip daddr != $dnat_doh4 }accept"
++        fi
+         [ "$exclude_ntp" -eq 1 ] && echo "        udp dport 123 accept"
+         _kill_switch_emit_unmarked_accepts "$lan" "$v6"
+         echo "        ${lan}ip saddr @$NFT_GUARD_BYPASS_SOURCE_SET_NAME ip daddr != $SB_FAKEIP_INET4_RANGE accept"
+diff --git a/netshift/files/usr/lib/nft.sh b/netshift/files/usr/lib/nft.sh
+index e8570635..9226b5de 100644
+--- a/netshift/files/usr/lib/nft.sh
++++ b/netshift/files/usr/lib/nft.sh
+@@ -226,7 +226,7 @@ nft_dnat_pairs() {
+             key = substr($0, 1, eq - 1)
+             val = substr($0, eq + 1)
+             gsub(/\047/, "", val)
+-            n = split(key, key_parts, ".")
++            n = split(key, key_parts, "[.]")
+             if (n == 2 && val == "redirect") { order[++count] = key_parts[2]; next }
+             if (n == 3) opt[key_parts[2], key_parts[3]] = val
+         }
+@@ -351,11 +351,11 @@ nft_sync_dnat_sets() {
+     local pairs sum proto addr port
+     local tcpf udpf script warnf
+ 
+-    nft list set inet "$NFT_TABLE_NAME" "$NFT_DNAT_TCP_SET_NAME" > /dev/null 2>&1 || {
++    nft -t list set inet "$NFT_TABLE_NAME" "$NFT_DNAT_TCP_SET_NAME" > /dev/null 2>&1 || {
+         log "Forwarded-port TCP set is missing" "error"
+         return 1
+     }
+-    nft list set inet "$NFT_TABLE_NAME" "$NFT_DNAT_UDP_SET_NAME" > /dev/null 2>&1 || {
++    nft -t list set inet "$NFT_TABLE_NAME" "$NFT_DNAT_UDP_SET_NAME" > /dev/null 2>&1 || {
+         log "Forwarded-port UDP set is missing" "error"
+         return 1
+     }
+@@ -399,9 +399,9 @@ $pairs
+ EOF
+     _nft_dnat_script_adds "$script" "$NFT_TABLE_NAME" "$NFT_DNAT_TCP_SET_NAME" "$tcpf"
+     _nft_dnat_script_adds "$script" "$NFT_TABLE_NAME" "$NFT_DNAT_UDP_SET_NAME" "$udpf"
+-    if nft list table inet "$NFT_GUARD_TABLE_NAME" >/dev/null 2>&1 &&
+-        nft list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_TCP_SET_NAME" >/dev/null 2>&1 &&
+-        nft list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_UDP_SET_NAME" >/dev/null 2>&1; then
++    if nft -t list table inet "$NFT_GUARD_TABLE_NAME" >/dev/null 2>&1 &&
++        nft -t list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_TCP_SET_NAME" >/dev/null 2>&1 &&
++        nft -t list set inet "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_UDP_SET_NAME" >/dev/null 2>&1; then
+         _nft_dnat_script_adds "$script" "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_TCP_SET_NAME" "$tcpf"
+         _nft_dnat_script_adds "$script" "$NFT_GUARD_TABLE_NAME" "$NFT_GUARD_DNAT_UDP_SET_NAME" "$udpf"
+     fi
+@@ -411,5 +411,7 @@ EOF
+         return 1
+     fi
+     rm -f "$tcpf" "$udpf" "$script"
+-    [ -z "$sum" ] || printf '%s' "$sum" > "$NFT_DNAT_SUM_FILE"
++    if [ -n "$sum" ] && ! printf '%s' "$sum" > "$NFT_DNAT_SUM_FILE"; then
++        log "Could not save forwarded-port input fingerprint" "error"
++    fi
+ }
+diff --git a/tests/entrypoint.sh b/tests/entrypoint.sh
+index 127de8be..effc9632 100755
+--- a/tests/entrypoint.sh
++++ b/tests/entrypoint.sh
+@@ -1355,6 +1355,7 @@ config_get() {
+ config_get_bool() {
+     eval "$1=\"\${4:-0}\""
+     case "$3" in
++    dnat_bypass) eval "$1=\"${SCN_DNAT_BYPASS:-0}\"" ;;
+     block_leaks) eval "$1=\"${SCN_BLOCKLEAKS:-1}\"" ;;
+     block_doh) eval "$1=\"${SCN_BLOCKDOH:-0}\"" ;;
+     exclude_ntp) eval "$1=\"${SCN_NTP:-0}\"" ;;
+@@ -1363,6 +1364,7 @@ config_get_bool() {
+     esac
+     return 0
+ }
++nft_dnat_pairs() { printf '%s\n' 'tcp 192.168.50.7 27016' 'udp 192.168.50.8 27016'; }
+ dnsmasq_is_configured_for_netshift() { return 1; }
+ uci_get() { [ "$3" = "netshift_dnsmasq_backup" ] && printf '1'; }
+ 
+@@ -1463,6 +1465,19 @@ BLEOF
+     _bl_line() { printf '%s\n' "$1" | grep -nE -- "$2" | head -n 1 | cut -d: -f1; }
+ 
+     # ── option ON: the real start sequence ───────────────────────────
++    local td="bl_dnat_main_$$" gd="bl_dnat_guard_$$" dnat_guard
++    dnat_guard="$(SCN_TABLE="$td" SCN_GUARD="$gd" SCN_DNAT_BYPASS=1 \
++        SCN_GLOBALPROXY=main SCN_FULLROUTED=192.168.50.7 sh "$drv" 2>&1)"
++    nft delete table inet "$td" 2>/dev/null || true
++    nft delete table inet "$gd" 2>/dev/null || true
++    if printf '%s\n' "$dnat_guard" | grep -q '^apply-rc=0$' &&
++        printf '%s\n' "$dnat_guard" | grep -qF "tcp sport @$NFT_GUARD_DNAT_TCP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME" &&
++        printf '%s\n' "$dnat_guard" | grep -qF "udp sport @$NFT_GUARD_DNAT_UDP_SET_NAME ip saddr != @$NFT_GUARD_SOURCE_SET_NAME"; then
++        pass "blockleaks: DNAT bypass excludes fully routed sources even with global proxy"
++    else
++        fail "blockleaks: DNAT bypass must exclude fully routed sources with global proxy" "$dnat_guard"
++    fi
++
+     local t1="bl_main_$$" g1="bl_guard_$$" out1 gdump fwd outc
+     out1="$(SCN_TABLE="$t1" SCN_GUARD="$g1" SCN_BLOCKLEAKS=1 SCN_IPV6=0 SCN_LIFECYCLE=1 \
+         SCN_GLOBALPROXY="" SCN_FULLROUTED="192.168.50.7" sh "$drv" 2>&1)"
+@@ -26594,7 +26609,7 @@ DRVEOF
+     local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+     local mon
+     mon="$(awk -v f="monitor_sing_box" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+-    if printf '%s\n' "$mon" | grep -qE '^[[:space:]]*nft_sync_dnat_sets$'; then
++    if printf '%s\n' "$mon" | grep -qF '|| nft_sync_dnat_sets'; then
+         pass "monitor-refreshes-forwarded-ports"
+     else
+         fail "monitor_sing_box does not call nft_sync_dnat_sets"
+@@ -26608,18 +26623,30 @@ BIN="BIN_PATH_PLACEHOLDER"
+ . "$LIB/constants.sh"
+ # shellcheck disable=SC1090
+ . "$LIB/nft.sh"
++# shellcheck disable=SC1090
++. "$LIB/helpers.sh"
+ NFT_TABLE_NAME="$SCN_TABLE"
+ log() { :; }
+ nolog() { :; }
+ echolog() { :; }
+ netshift_ipv6_enabled() { return 1; }
+-get_global_proxy_section() { :; }
+-config_get() { eval "$1=\"\${4:-}\""; }
++get_global_proxy_section() { printf '%s' "${SCN_GLOBALPROXY:-}"; }
++config_get() {
++    eval "$1=\"${4:-}\""
++    case "$3" in
++        connection_type) eval "$1=proxy" ;;
++        fully_routed_ips) eval "$1=\"${SCN_FULLROUTED:-}\"" ;;
++        direct_tcp_ports) eval "$1=\"${SCN_DIRECT_TCP:-}\"" ;;
++    esac
++}
+ config_get_bool() {
+     eval "$1=\"\${4:-0}\""
+-    [ "$3" = "block_doh" ] && eval "$1=\"${SCN_BLOCKDOH:-0}\""
++    case "$3" in
++        block_doh) eval "$1=\"${SCN_BLOCKDOH:-0}\"" ;;
++        dnat_bypass) eval "$1=\"${SCN_DNAT_BYPASS:-1}\"" ;;
++    esac
+ }
+-config_foreach() { :; }
++config_foreach() { [ -z "${SCN_FULLROUTED:-}" ] || "$1" main "${3:-}"; }
+ config_list_foreach() { :; }
+ section_is_disabled() { return 1; }
+ nft_bypass_requested() { return 1; }
+@@ -26662,6 +26689,23 @@ WIREOF
+     *"1.1.1.1"*) pass "forwarded-port-return-keeps-doh" ;;
+     *) fail "block_doh does not exclude DoH resolvers from the forwarded-port return" "$rule" ;;
+     esac
++    chain="$(SCN_TABLE="dnatwireoff$$" SCN_DNAT_BYPASS=0 sh "$wired" 2>/dev/null || true)"
++    nft delete table inet "dnatwireoff$$" 2>/dev/null || true
++    if [ -n "$chain" ] && ! printf '%s\n' "$chain" | grep -q "@${NFT_DNAT_TCP_SET_NAME}"; then
++        pass "forwarded-port bypass is disabled by default"
++    else
++        fail "forwarded-port bypass must be opt-in"
++    fi
++    chain="$(SCN_TABLE="dnatwiregp$$" SCN_GLOBALPROXY=main SCN_FULLROUTED=192.168.1.0/24 \
++        SCN_DIRECT_TCP=22 sh "$wired" 2>/dev/null || true)"
++    nft delete table inet "dnatwiregp$$" 2>/dev/null || true
++    rule="$(printf '%s\n' "$chain" | grep 'tcp dport 22' | head -1)"
++    if [ -n "$rule" ] && ! printf '%s\n' "$rule" | grep -q 'saddr !=' &&
++        printf '%s\n' "$chain" | grep -F "@$NFT_DNAT_TCP_SET_NAME" | grep -q 'saddr != 192.168.1.0/24'; then
++        pass "whole-device exclusions apply to DNAT but do not change global direct ports"
++    else
++        fail "DNAT must not change direct ports in global proxy" "$chain"
++    fi
+     rm -f "$wired"
+     rm -rf "$work"
+ }

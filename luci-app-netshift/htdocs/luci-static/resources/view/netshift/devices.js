@@ -46,7 +46,8 @@ function routedSections() {
     .sections("netshift", "section")
     .filter(
       (section) =>
-        section.connection_type === "proxy" || section.connection_type === "vpn",
+        section.connection_type === "proxy" ||
+        section.connection_type === "vpn",
     )
     .map((section) => ({
       name: section[".name"],
@@ -188,10 +189,18 @@ function dhcpErrorText(error) {
   const known = {
     "invalid MAC address": _("Invalid MAC address"),
     "invalid IPv4 address": _("Invalid IPv4 address"),
-    "invalid host name": _("Invalid host name: letters, digits and dashes only"),
-    "the address is outside the local networks": _("The address is outside the local networks"),
-    "the address is already given to another device": _("The address is already given to another device"),
-    "the name is already used by another device": _("The name is already used by another device"),
+    "invalid host name": _(
+      "Invalid host name: letters, digits and dashes only",
+    ),
+    "the address is outside the local networks": _(
+      "The address is outside the local networks",
+    ),
+    "the address is already given to another device": _(
+      "The address is already given to another device",
+    ),
+    "the name is already used by another device": _(
+      "The name is already used by another device",
+    ),
   };
 
   return known[error] || error || _("The router did not answer");
@@ -222,22 +231,28 @@ function buildDevices(sectionsSection, settingsSection) {
       value: lease ? lease.name : device.name !== device.ip ? device.name : "",
       placeholder: _("Optional"),
     });
-    const errorLine = E("div", { class: "alert-message warning", style: "display:none" });
+    const errorLine = E("div", {
+      class: "alert-message warning",
+      style: "display:none",
+    });
 
     const save = () => {
       errorLine.style.display = "none";
-      runDhcpCommand(["dhcp_host_set", device.mac, ipInput.value.trim(), nameInput.value.trim()]).then(
-        (result) => {
-          if (result.ok) {
-            ui.hideModal();
-            reloadLan();
-            return;
-          }
+      runDhcpCommand([
+        "dhcp_host_set",
+        device.mac,
+        ipInput.value.trim(),
+        nameInput.value.trim(),
+      ]).then((result) => {
+        if (result.ok) {
+          ui.hideModal();
+          reloadLan();
+          return;
+        }
 
-          errorLine.textContent = dhcpErrorText(result.error);
-          errorLine.style.display = "";
-        },
-      );
+        errorLine.textContent = dhcpErrorText(result.error);
+        errorLine.style.display = "";
+      });
     };
 
     ui.showModal(lease ? _("Change the static lease") : _("Pin the address"), [
@@ -246,20 +261,41 @@ function buildDevices(sectionsSection, settingsSection) {
           "The device always gets this address from the router (a static DHCP lease, the same as in Network - DHCP and DNS). The change applies at once.",
         ),
       ]),
-      E("div", { class: "cbi-value" }, [E("label", { class: "cbi-value-title" }, _("MAC address")), E("div", {}, device.mac)]),
-      E("div", { class: "cbi-value" }, [E("label", { class: "cbi-value-title" }, _("IP address")), ipInput]),
-      E("div", { class: "cbi-value" }, [E("label", { class: "cbi-value-title" }, _("Host name")), nameInput]),
+      E("div", { class: "cbi-value" }, [
+        E("label", { class: "cbi-value-title" }, _("MAC address")),
+        E("div", {}, device.mac),
+      ]),
+      E("div", { class: "cbi-value" }, [
+        E("label", { class: "cbi-value-title" }, _("IP address")),
+        ipInput,
+      ]),
+      E("div", { class: "cbi-value" }, [
+        E("label", { class: "cbi-value-title" }, _("Host name")),
+        nameInput,
+      ]),
       errorLine,
       E("div", { class: "right" }, [
         E("button", { class: "btn", click: ui.hideModal }, _("Cancel")),
         " ",
-        E("button", { class: "btn cbi-button-positive", click: save }, _("Save")),
+        E(
+          "button",
+          { class: "btn cbi-button-positive", click: save },
+          _("Save"),
+        ),
       ]),
     ]);
   };
 
   const releaseLease = (device) => {
-    if (!window.confirm(_("Release the static lease of this device? It will get an address from the pool.") + "\n" + device.mac)) {
+    if (
+      !window.confirm(
+        _(
+          "Release the static lease of this device? It will get an address from the pool.",
+        ) +
+          "\n" +
+          device.mac,
+      )
+    ) {
       return;
     }
 
@@ -282,15 +318,27 @@ function buildDevices(sectionsSection, settingsSection) {
     if (!lease) {
       return E("td", { class: "td", "data-title": _("DHCP lease") }, [
         E("span", {}, _("Dynamic") + " "),
-        E("button", { class: "btn cbi-button", click: () => editLease(device, null) }, _("Pin address")),
+        E(
+          "button",
+          { class: "btn cbi-button", click: () => editLease(device, null) },
+          _("Pin address"),
+        ),
       ]);
     }
 
     return E("td", { class: "td", "data-title": _("DHCP lease") }, [
       E("span", {}, _("Static") + " "),
-      E("button", { class: "btn cbi-button", click: () => editLease(device, lease) }, _("Edit")),
+      E(
+        "button",
+        { class: "btn cbi-button", click: () => editLease(device, lease) },
+        _("Edit"),
+      ),
       " ",
-      E("button", { class: "btn cbi-button-negative", click: () => releaseLease(device) }, _("Release")),
+      E(
+        "button",
+        { class: "btn cbi-button-negative", click: () => releaseLease(device) },
+        _("Release"),
+      ),
     ]);
   };
 
@@ -310,49 +358,60 @@ function buildDevices(sectionsSection, settingsSection) {
     collectDevices(hints, state, lan)
       .filter((device) => main.deviceMatchesQuery(device, query))
       .forEach((device) => {
-      const current = main.getDeviceRoute(state, device.ip);
-      // Disabled sections are not offered as a target, but a device that is
-      // listed in one still shows it (marked), so the state is not misreported.
-      const routes = [main.DEVICE_ROUTE_DEFAULT, main.DEVICE_ROUTE_EXCLUDED]
-        .concat(enabledRoutes)
-        .concat(disabled.has(current) ? [current] : [])
-        .filter(
-          (route) =>
-            route !== main.DEVICE_ROUTE_EXCLUDED || isBareAddress(device.ip),
-        );
-      const select = E(
-        "select",
-        {
-          class: "cbi-input-select",
-          change: (ev) => {
-            const before = readState(sectionsSection, settingsSection);
-            const after = main.setDeviceRoute(before, device.ip, ev.target.value);
+        const current = main.getDeviceRoute(state, device.ip);
+        // Disabled sections are not offered as a target, but a device that is
+        // listed in one still shows it (marked), so the state is not misreported.
+        const routes = [main.DEVICE_ROUTE_DEFAULT, main.DEVICE_ROUTE_EXCLUDED]
+          .concat(enabledRoutes)
+          .concat(disabled.has(current) ? [current] : [])
+          .filter(
+            (route) =>
+              route !== main.DEVICE_ROUTE_EXCLUDED || isBareAddress(device.ip),
+          );
+        const select = E(
+          "select",
+          {
+            class: "cbi-input-select",
+            change: (ev) => {
+              const before = readState(sectionsSection, settingsSection);
+              const after = main.setDeviceRoute(
+                before,
+                device.ip,
+                ev.target.value,
+              );
 
-            applyState(before, after, sectionsSection, settingsSection);
-            renderRows();
+              applyState(before, after, sectionsSection, settingsSection);
+              renderRows();
+            },
           },
-        },
-        routes.map((route) =>
-          E(
-            "option",
-            { value: route, selected: route === current ? "" : null },
-            [routeLabel(route) + (disabled.has(route) ? " " + _("(disabled)") : "")],
+          routes.map((route) =>
+            E(
+              "option",
+              { value: route, selected: route === current ? "" : null },
+              [
+                routeLabel(route) +
+                  (disabled.has(route) ? " " + _("(disabled)") : ""),
+              ],
+            ),
           ),
-        ),
-      );
+        );
 
-      tableBody.appendChild(
-        E("tr", { class: "tr" }, [
-          E("td", { class: "td", "data-title": _("Device") }, [
-            device.name || (device.offline ? _("Not on the network") : "-"),
+        tableBody.appendChild(
+          E("tr", { class: "tr" }, [
+            E("td", { class: "td", "data-title": _("Device") }, [
+              device.name || (device.offline ? _("Not on the network") : "-"),
+            ]),
+            E("td", { class: "td", "data-title": _("IP address") }, [
+              device.ip,
+            ]),
+            E("td", { class: "td", "data-title": _("MAC address") }, [
+              device.mac || "-",
+            ]),
+            dhcpCell(device),
+            E("td", { class: "td", "data-title": _("Routing") }, [select]),
           ]),
-          E("td", { class: "td", "data-title": _("IP address") }, [device.ip]),
-          E("td", { class: "td", "data-title": _("MAC address") }, [device.mac || "-"]),
-          dhcpCell(device),
-          E("td", { class: "td", "data-title": _("Routing") }, [select]),
-        ]),
-      );
-    });
+        );
+      });
   };
 
   // The host hints arrive asynchronously; the table is filled when they are here.
@@ -402,7 +461,11 @@ function buildDevices(sectionsSection, settingsSection) {
   ]);
 }
 
-function createDevicesContent(devicesSection, sectionsSection, settingsSection) {
+function createDevicesContent(
+  devicesSection,
+  sectionsSection,
+  settingsSection,
+) {
   const o = devicesSection.option(form.DummyValue, "_devices");
 
   o.render = function () {

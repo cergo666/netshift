@@ -85,12 +85,24 @@ function createSectionContent(section) {
     o.value(key, _(label));
   });
   o.value("77.88.8.8", _("77.88.8.8 (Yandex)"));
-  o.value("common.dot.dns.yandex.net", _("common.dot.dns.yandex.net (Yandex DoT)"));
-  o.value("common.dns.yandex.net/dns-query", _("common.dns.yandex.net/dns-query (Yandex DoH)"));
+  o.value(
+    "common.dot.dns.yandex.net",
+    _("common.dot.dns.yandex.net (Yandex DoT)"),
+  );
+  o.value(
+    "common.dns.yandex.net/dns-query",
+    _("common.dns.yandex.net/dns-query (Yandex DoH)"),
+  );
   o.value("dns.google/dns-query", _("dns.google/dns-query (Google DoH)"));
-  o.value("cloudflare-dns.com/dns-query", _("cloudflare-dns.com/dns-query (Cloudflare DoH)"));
+  o.value(
+    "cloudflare-dns.com/dns-query",
+    _("cloudflare-dns.com/dns-query (Cloudflare DoH)"),
+  );
   o.value("dns.quad9.net/dns-query", _("dns.quad9.net/dns-query (Quad9 DoH)"));
-  o.value("dns.adguard-dns.com/dns-query", _("dns.adguard-dns.com/dns-query (AdGuard DoH)"));
+  o.value(
+    "dns.adguard-dns.com/dns-query",
+    _("dns.adguard-dns.com/dns-query (AdGuard DoH)"),
+  );
   o.depends("connection_type", "dns");
   o.rmempty = false;
   o.validate = function (section_id, value) {
@@ -385,8 +397,7 @@ function createSectionContent(section) {
 
               result.textContent = _(
                 "Found %d feeds, added %d. Save and apply to keep them.",
-              )
-                .format(answer.urls.length, added.length);
+              ).format(answer.urls.length, added.length);
             })
             .catch(() => {
               result.textContent = _("Could not read the list");
@@ -443,9 +454,13 @@ function createSectionContent(section) {
     form.Flag,
     "subscription_insecure",
     _("Allow insecure TLS for subscription fetch"),
-    _("Disables TLS certificate verification when downloading the subscription.") +
+    _(
+      "Disables TLS certificate verification when downloading the subscription.",
+    ) +
       " " +
-      _("Use only for IP-host panels that serve an invalid or self-signed certificate.") +
+      _(
+        "Use only for IP-host panels that serve an invalid or self-signed certificate.",
+      ) +
       " " +
       _("This is a security trade-off: an attacker could intercept the fetch."),
   );
@@ -661,8 +676,13 @@ function createSectionContent(section) {
         title,
         `${description} ${_("Combined with the other filters: a server has to pass all of them.")}`,
       );
-      Object.entries(choices).forEach(([value, label]) => o.value(value, label));
-      o.depends({ connection_type: "proxy", proxy_config_type: "subscription" });
+      Object.entries(choices).forEach(([value, label]) =>
+        o.value(value, label),
+      );
+      o.depends({
+        connection_type: "proxy",
+        proxy_config_type: "subscription",
+      });
       o.rmempty = true;
     });
   });
@@ -710,7 +730,9 @@ function createSectionContent(section) {
               return;
             }
 
-            overrides[name] = (Array.isArray(value) ? value : [value]).filter(Boolean);
+            overrides[name] = (Array.isArray(value) ? value : [value]).filter(
+              Boolean,
+            );
           });
 
           button.disabled = true;
@@ -731,19 +753,29 @@ function createSectionContent(section) {
                   "There is no downloaded subscription yet: save the settings and restart the service first.",
                 );
               } else if (data.error === "no_section") {
-                result.textContent = _("The section is not saved yet: save it first.");
+                result.textContent = _(
+                  "The section is not saved yet: save it first.",
+                );
               } else if (data.error === "disabled") {
-                result.textContent = _("The section is disabled: it gives no servers.");
+                result.textContent = _(
+                  "The section is disabled: it gives no servers.",
+                );
               } else if (data.error) {
                 result.textContent = _("The check could not be run");
               } else {
                 result.replaceChildren(
-                  E("div", { style: "font-weight:600" }, `${_("Kept")}: ${data.kept} / ${data.total}`),
+                  E(
+                    "div",
+                    { style: "font-weight:600" },
+                    `${_("Kept")}: ${data.kept} / ${data.total}`,
+                  ),
                   data.kept === 0
                     ? E(
                         "div",
                         { style: "color:var(--error-color-medium, #dc3545)" },
-                        _("No server is left: the section would have no connection."),
+                        _(
+                          "No server is left: the section would have no connection.",
+                        ),
                       )
                     : E("div", {}, (data.names ?? []).slice(0, 50).join(", ")),
                   data.kept > 50 ? E("div", {}, `… ${data.kept - 50}`) : "",
@@ -751,7 +783,9 @@ function createSectionContent(section) {
                     ? E(
                         "div",
                         { style: "opacity:.75;font-size:90%" },
-                        _("%d servers cannot be used by this core whatever the filters say.").format(data.unsupported),
+                        _(
+                          "%d servers cannot be used by this core whatever the filters say.",
+                        ).format(data.unsupported),
                       )
                     : "",
                 );
@@ -886,7 +920,9 @@ function createSectionContent(section) {
     form.ListValue,
     "urltest_check_interval",
     _("URLTest Check Interval"),
-    _("The interval between connectivity tests. A longer interval means less traffic through every server of the group; \"Only at start\" tests once when the service starts."),
+    _(
+      'The interval between connectivity tests. A longer interval means less traffic through every server of the group; "Only at start" tests once when the service starts.',
+    ),
   );
   o.value("30s", _("Every 30 seconds"));
   o.value("1m", _("Every 1 minute"));
@@ -1072,7 +1108,8 @@ function createSectionContent(section) {
       const root = widget.map.findElement("data-name", optionName);
 
       root?.querySelectorAll(".cbi-dynlist .item").forEach((item) => {
-        const value = item.querySelector("input[type=hidden]")?.value ?? item.dataset.value;
+        const value =
+          item.querySelector("input[type=hidden]")?.value ?? item.dataset.value;
 
         item.querySelector(".ns-dns-ms")?.remove();
 
@@ -1210,9 +1247,14 @@ function createSectionContent(section) {
           ev.preventDefault();
 
           // the live value of the list (as the filter preview reads it), unsaved servers included
-          const element = widget.section.getUIElement(section_id, "own_dns_server");
+          const element = widget.section.getUIElement(
+            section_id,
+            "own_dns_server",
+          );
           const value = element ? element.getValue() : [];
-          const servers = (Array.isArray(value) ? value : [value]).filter(Boolean);
+          const servers = (Array.isArray(value) ? value : [value]).filter(
+            Boolean,
+          );
 
           if (!servers.length) {
             result.textContent = _("Add a DNS server above first");
@@ -1225,7 +1267,11 @@ function createSectionContent(section) {
 
           // timed the way the configuration sends them (through the section with
           // own_dns_via_section), not by the routes of the global DNS list
-          main.NetShiftShellMethods.dnsBenchmark(["--section", section_id, ...servers])
+          main.NetShiftShellMethods.dnsBenchmark([
+            "--section",
+            section_id,
+            ...servers,
+          ])
             .then((reply) => {
               const rows = main.sortBySpeed(
                 reply.success ? main.parseDnsBenchmark(reply.data) : [],
@@ -1237,7 +1283,9 @@ function createSectionContent(section) {
                   ? rows.map((row) =>
                       E("div", {}, [
                         `${row.server}: `,
-                        row.ms === null ? _("no answer") : `${row.ms} ${_("ms")}`,
+                        row.ms === null
+                          ? _("no answer")
+                          : `${row.ms} ${_("ms")}`,
                       ]),
                     )
                   : [_("The test could not be run")]),
@@ -1252,6 +1300,82 @@ function createSectionContent(section) {
         },
       },
       _("Test the servers"),
+    );
+
+    return E("div", {}, [button, result]);
+  };
+
+  // Verdict of the section's server (check_server): works / dpi_block (a cure
+  // is suggested) / no_answer. The verdict names the cure options above.
+  o = section.taboption(
+    "connection",
+    form.DummyValue,
+    "_server_verdict",
+    _("Server verdict"),
+    _(
+      "Whether this section's server answers: the latency probe through the tunnel and one TCP connect. A dpi_block verdict means the provider drops or freezes the TLS greeting — the suggested cure (fragment, record fragments or an SNI mask) is below.",
+    ),
+  );
+  o.rawhtml = true;
+  [
+    "url",
+    "selector",
+    "urltest",
+    "selector_text",
+    "urltest_text",
+    "subscription",
+  ].forEach((type) =>
+    o.depends({ connection_type: "proxy", proxy_config_type: type }),
+  );
+  o.cfgvalue = function (section_id) {
+    const result = E("div", { style: "margin-top:.4em" });
+    const button = E(
+      "button",
+      {
+        class: "btn cbi-button",
+        click: (ev) => {
+          ev.preventDefault();
+
+          button.disabled = true;
+          result.textContent = _("Checking...");
+
+          main.NetShiftShellMethods.checkServer(section_id)
+            .then((reply) => {
+              const data = reply.success ? reply.data : null;
+              if (!data || data.error) {
+                result.textContent =
+                  (data && data.error) || _("The test could not be run");
+                return;
+              }
+              const verdictLine =
+                {
+                  works: _("works (%s ms)").format(data.delay_ms),
+                  dpi_block: _(
+                    "blocked by the provider: TCP connects, the traffic does not get through",
+                  ),
+                  no_answer: _(
+                    "no answer: the server does not accept TCP connections",
+                  ),
+                }[data.verdict || ""] || data.verdict;
+              const rows = [`${data.server}:${data.port} — ${verdictLine}`];
+              if (data.suggestion && data.suggestion !== "none") {
+                rows.push(data.suggestion);
+              }
+              result.replaceChildren(
+                ...rows.map((row, i) =>
+                  E("div", i === 0 ? { style: "font-weight:bold" } : {}, [row]),
+                ),
+              );
+            })
+            .catch(() => {
+              result.textContent = _("The test could not be run");
+            })
+            .finally(() => {
+              button.disabled = false;
+            });
+        },
+      },
+      _("Check the server"),
     );
 
     return E("div", {}, [button, result]);
@@ -1295,6 +1419,88 @@ function createSectionContent(section) {
   ].forEach((type) =>
     o.depends({ connection_type: "proxy", proxy_config_type: type }),
   );
+
+  // ── ClientHello cures ("the server does not connect because the provider
+  // drops or freezes its TLS greeting"). The dashboard's check_server verdict
+  // (dpi_block) names these. fragment and record_fragment work on every
+  // supported core; no_mlkem needs sing-box 1.13+; spoof needs 1.14+ and root.
+  const CURE_PROXY_TYPES = [
+    "url",
+    "selector",
+    "urltest",
+    "selector_text",
+    "urltest_text",
+    "subscription",
+  ];
+
+  o = section.taboption(
+    "connection",
+    form.Flag,
+    "cure_fragment",
+    _("Cure: split the TLS greeting into TCP segments"),
+    _(
+      "The server's ClientHello is sent in several TCP segments (split at the SNI dots) so an inspector that drops whole greetings sees no full TLS record. Use when the check verdict is dpi_block and the greeting is dropped whole.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+  CURE_PROXY_TYPES.forEach((type) =>
+    o.depends({ connection_type: "proxy", proxy_config_type: type }),
+  );
+
+  o = section.taboption(
+    "connection",
+    form.Flag,
+    "cure_record_fragment",
+    _("Cure: rewrite the TLS greeting into small records"),
+    _(
+      "The ClientHello is rewritten into TLS records of 11-23 bytes each, the way Xray's finalmask does. Works where a plain split does not; the two cures can be combined.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+  CURE_PROXY_TYPES.forEach((type) =>
+    o.depends({ connection_type: "proxy", proxy_config_type: type }),
+  );
+
+  o = section.taboption(
+    "connection",
+    form.Flag,
+    "cure_no_mlkem",
+    _("Cure: no post-quantum key share in the greeting"),
+    _(
+      "Offer X25519 without the X25519MLKEM768 key share, which some DPI setups freeze. Not combined with Reality's post-quantum key share option above. Needs sing-box 1.13.0 or newer.",
+    ),
+  );
+  o.default = "0";
+  o.rmempty = false;
+  CURE_PROXY_TYPES.forEach((type) =>
+    o.depends({ connection_type: "proxy", proxy_config_type: type }),
+  );
+
+  o = section.taboption(
+    "connection",
+    form.Value,
+    "cure_spoof_sni",
+    _("Cure: mask with a whitelisted SNI"),
+    _(
+      "A forged TLS ClientHello carrying this whitelisted site name is injected before the real one, so an SNI-allowing middlebox lets the connection pass. Use a site the provider's allowlist always passes (e.g. youtube.com). Needs sing-box 1.14.0 or newer.",
+    ),
+  );
+  o.placeholder = "youtube.com";
+  o.rmempty = true;
+  CURE_PROXY_TYPES.forEach((type) =>
+    o.depends({ connection_type: "proxy", proxy_config_type: type }),
+  );
+  o.validate = function (section_id, value) {
+    if (!value) {
+      return true;
+    }
+    if (/\s/.test(value)) {
+      return _("The SNI must be a single hostname without spaces.");
+    }
+    return true;
+  };
 
   o = section.taboption(
     "connection",
@@ -1460,7 +1666,8 @@ function createSectionContent(section) {
     "community_lists",
     _("Community Lists"),
     _("Select a predefined list for routing") +
-      ' <a href="https://github.com/itdoginfo/allow-domains" target="_blank">github.com/itdoginfo/allow-domains</a>',
+      ' <a href="https://github.com/itdoginfo/allow-domains" target="_blank">github.com/itdoginfo/allow-domains</a>' +
+      ', <a href="https://github.com/legiz-ru/sb-rule-sets" target="_blank">github.com/legiz-ru/sb-rule-sets</a>',
   );
   o.placeholder = "Service list";
   Object.entries(main.DOMAIN_LIST_OPTIONS).forEach(([key, label]) => {
@@ -1808,7 +2015,9 @@ function createSectionContent(section) {
     const values = this.vallist;
     const keep = keys
       .map((key, index) => [key, values[index]])
-      .filter(([key]) => !REMOTE_BLOCK_LISTS.includes(key) || used.includes(key));
+      .filter(
+        ([key]) => !REMOTE_BLOCK_LISTS.includes(key) || used.includes(key),
+      );
 
     this.keylist = keep.map(([key]) => key);
     this.vallist = keep.map(([, value]) => value);
@@ -1852,6 +2061,35 @@ function createSectionContent(section) {
     }
 
     const validation = main.validateUrl(value);
+
+    if (validation.valid) {
+      return true;
+    }
+
+    return validation.message;
+  };
+
+  o = section.taboption(
+    "routing",
+    form.DynamicList,
+    "device_sources",
+    _("Only for devices"),
+    _(
+      "Only the traffic of these devices (IPv4/IPv6 addresses or subnets) is routed by this section's lists; every other device falls through to the rules below (direct in the end). The DNS answers stay the same for all devices.",
+    ),
+  );
+  o.placeholder = "192.168.1.50 or 192.168.1.0/24";
+  o.rmempty = true;
+  o.depends("connection_type", "proxy");
+  o.depends("connection_type", "vpn");
+  o.depends("connection_type", "block");
+  o.depends("connection_type", "exclusion");
+  o.validate = function (section_id, value) {
+    if (!value || value.length === 0) {
+      return true;
+    }
+
+    const validation = main.validateSubnet(value);
 
     if (validation.valid) {
       return true;
@@ -1914,7 +2152,9 @@ function createSectionContent(section) {
   o.inputtitle = _("Duplicate");
   o.inputstyle = "action";
   o.onclick = function (ev, section_id) {
-    const names = uci.sections("netshift", "section").map((item) => item[".name"]);
+    const names = uci
+      .sections("netshift", "section")
+      .map((item) => item[".name"]);
     let name = `${section_id}_copy`;
     let counter = 2;
 
@@ -1930,9 +2170,13 @@ function createSectionContent(section) {
       .filter((key) => !key.startsWith("."))
       .forEach((key) => uci.set("netshift", name, key, source[key]));
     uci.set("netshift", name, "disabled", "1");
-    ["mixed_proxy_enabled", "mixed_proxy_port", "mixed_proxy_auth", "mixed_proxy_username", "mixed_proxy_password"].forEach(
-      (key) => uci.unset("netshift", name, key),
-    );
+    [
+      "mixed_proxy_enabled",
+      "mixed_proxy_port",
+      "mixed_proxy_auth",
+      "mixed_proxy_username",
+      "mixed_proxy_password",
+    ].forEach((key) => uci.unset("netshift", name, key));
 
     return uci
       .save()
@@ -1940,7 +2184,12 @@ function createSectionContent(section) {
       .catch((error) => {
         ui.addNotification(
           null,
-          E("p", _("Could not duplicate the section: %s").format(error.message || error)),
+          E(
+            "p",
+            _("Could not duplicate the section: %s").format(
+              error.message || error,
+            ),
+          ),
           "error",
         );
       });
@@ -2001,7 +2250,11 @@ function createSectionContent(section) {
   );
   o.rmempty = true;
   ["proxy", "vpn"].forEach((type) =>
-    o.depends({ connection_type: type, mixed_proxy_enabled: "1", mixed_proxy_auth: "1" }),
+    o.depends({
+      connection_type: type,
+      mixed_proxy_enabled: "1",
+      mixed_proxy_auth: "1",
+    }),
   );
   o.validate = function (section_id, value) {
     if (!value) {
@@ -2021,7 +2274,11 @@ function createSectionContent(section) {
   o.password = true;
   o.rmempty = true;
   ["proxy", "vpn"].forEach((type) =>
-    o.depends({ connection_type: type, mixed_proxy_enabled: "1", mixed_proxy_auth: "1" }),
+    o.depends({
+      connection_type: type,
+      mixed_proxy_enabled: "1",
+      mixed_proxy_auth: "1",
+    }),
   );
   o.validate = function (section_id, value) {
     return value ? true : _("Enter a password");

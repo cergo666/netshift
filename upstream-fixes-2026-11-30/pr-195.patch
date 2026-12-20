@@ -1,0 +1,323 @@
+diff --git a/README.md b/README.md
+index 7b31849e..dad48cda 100644
+--- a/README.md
++++ b/README.md
+@@ -249,10 +249,11 @@ uci set netshift.my_sub.subscription_allow_insecure='1'
+ # Очистка кеша всех подписок и повторное скачивание - кнопка во вкладке «Диагностика».
+ # Короткий ответ панели (пустой или меньше половины списка, если в кеше было
+ # хотя бы 4 узла) сам кеш не заменяет: это принимается только после очистки.
+-# Ссылка happ://crypt4/ (и crypt4/ без схемы) — это сама подписка, её не скачивают:
+-# она расшифровывается AES-256-CBC с ключом SHA-256 от HWID секции, затем с
+-# резервной солью Happ. Для панелей с привязкой к устройству укажите HWID секции
+-# (subscription_hwid). crypt5 (RSA) в этой сборке не расшифровывается и не уходит в wget.
++# Ссылку happ://crypt4/ (или crypt4/ без схемы) можно сохранить в LuCI.
++# Такая ссылка содержит саму подписку. Поддерживается и однострочный ответ
++# crypt4/… от HTTP(S)-сервера. Для обоих вариантов установите openssl-util.
++# Расшифровка использует HWID секции (subscription_hwid) и резервную соль Happ.
++# Другие варианты Happ (crypt, crypt2, crypt3 и crypt5) не поддерживаются.
+ ```
+ 
+ </details>
+diff --git a/luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js b/luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js
+index c75c3123..68a59fb6 100644
+--- a/luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js
++++ b/luci-app-netshift/htdocs/luci-static/resources/view/netshift/section.js
+@@ -331,6 +331,10 @@ function createSectionContent(section) {
+       return inner.valid ? true : inner.message;
+     }
+ 
++    if (/^(?:happ:\/\/)?crypt4\/[A-Za-z0-9+/_-]+=*(?:#.*)?$/i.test(value.trim())) {
++      return true;
++    }
++
+     const validation = main.validateUrl(value);
+ 
+     if (validation.valid) {
+diff --git a/netshift/Makefile b/netshift/Makefile
+index 68a66c63..cd10f2c9 100644
+--- a/netshift/Makefile
++++ b/netshift/Makefile
+@@ -14,7 +14,7 @@ include $(INCLUDE_DIR)/package.mk
+ define Package/netshift
+ 	SECTION:=net
+ 	CATEGORY:=Network
+-	DEPENDS:=+sing-box +curl +jq +kmod-nft-tproxy +coreutils-base64 +coreutils-od +bind-dig +openssl-util
++	DEPENDS:=+sing-box +curl +jq +kmod-nft-tproxy +coreutils-base64 +coreutils-od +bind-dig
+ 	CONFLICTS:=https-dns-proxy nextdns luci-app-passwall luci-app-passwall2
+ 	TITLE:=Domain routing app
+ 	URL:=https://podkop.net
+diff --git a/netshift/files/usr/bin/netshift b/netshift/files/usr/bin/netshift
+index 7dd38822..2dd35858 100755
+--- a/netshift/files/usr/bin/netshift
++++ b/netshift/files/usr/bin/netshift
+@@ -805,6 +805,10 @@ fetch_subscription_candidate() {
+     download_subscription "$url" "$out" "$proxy" 1 2 10 "$user_agent" "$insecure" || return 1
+     maybe_gunzip_subscription_file "$out"
+     subscription_body_is_binary "$out" && return 1
++    if [ "$(happ_body_kind "$out")" = crypt4 ]; then
++        happ_decrypt_crypt4 - "$converted" "${SUBSCRIPTION_HWID:-}" "$out" &&
++            mv -f "$converted" "$out" || { rm -f "$converted"; return 1; }
++    fi
+     # A single Xray client object also has .outbounds, but its outbounds have
+     # .protocol and no string .type. That is not a sing-box config: convert it.
+     validate_subscription_file "$out" && ! jq -e '
+@@ -831,7 +835,7 @@ download_subscription_into_cache() {
+     local tmpfile persist_tmpfile url_tmpfile rejected_cache_path tmp_hash rejected_hash validation_reason file_size fallback_tmp
+     local configured_user_agent user_agent_cache_path cached_user_agent candidates_file
+     local effective_user_agent download_ok winning_user_agent ua_tmpfile
+-    local subscription_insecure subscription_format_preference decrypt_rc crypt4_body_size crypt4_body_lines crypt4_candidate
++    local subscription_insecure subscription_format_preference decrypt_rc subscription_kind
+     local alt_user_agent alt_tmpfile best_count alt_count probed_marker
+     local SUBSCRIPTION_HWID SUBSCRIPTION_DEVICE_OS SUBSCRIPTION_OS_VERSION SUBSCRIPTION_DEVICE_MODEL SUBSCRIPTION_USER_AGENT
+ 
+@@ -888,7 +892,8 @@ download_subscription_into_cache() {
+     # An encrypted Happ link is the subscription itself: there is nothing to fetch.
+     # crypt4 opens with the section HWID or Happ's default salt. crypt5 is RSA
+     # and is refused here so it is not passed to wget as if it were an address.
+-    case "$(happ_link_kind "$subscription_url")" in
++    subscription_kind="$(happ_link_kind "$subscription_url")"
++    case "$subscription_kind" in
+     crypt4)
+         decrypt_rc=0
+         if happ_decrypt_crypt4 "$subscription_url" "$tmpfile" "${SUBSCRIPTION_HWID:-}"; then
+@@ -904,7 +909,7 @@ download_subscription_into_cache() {
+         fi
+         if [ "$download_ok" -ne 1 ]; then
+             if [ "$decrypt_rc" -eq 3 ]; then
+-                log "Happ crypt4 subscription for section '$section' needs openssl, base64, sha256sum and od; install the package dependencies" "error"
++                log "Happ crypt4 subscription for section '$section' needs openssl, base64, sha256sum and od; install openssl-util" "error"
+             else
+                 log "Happ crypt4 subscription for section '$section' could not be decrypted or validated" "error"
+             fi
+@@ -944,27 +949,19 @@ download_subscription_into_cache() {
+         # Decompress in place before validate/normalize so every consumer sees
+         # text. Best-effort: a plain-text body is left untouched.
+         maybe_gunzip_subscription_file "$tmpfile"
+-        # A panel may answer over HTTPS with a single crypt4 line instead of the list.
+-        # Cap this probe before reading it into a shell variable to protect router RAM.
+-        crypt4_body_size="$(wc -c < "$tmpfile" 2> /dev/null | tr -d ' ')"
+-        if [ -n "$crypt4_body_size" ] && [ "$crypt4_body_size" -le 8193 ]; then
+-            crypt4_body_lines="$(awk 'END { print NR }' "$tmpfile" 2> /dev/null)"
+-            if [ "$crypt4_body_lines" -eq 1 ]; then
+-                crypt4_candidate="$(cat "$tmpfile")"
+-                if [ "$(happ_link_kind "$crypt4_candidate")" = "crypt4" ]; then
+-                    decrypt_rc=0
+-                    if happ_decrypt_crypt4 "$crypt4_candidate" "$fallback_tmp" "${SUBSCRIPTION_HWID:-}"; then
+-                        mv -f "$fallback_tmp" "$tmpfile"
+-                    else
+-                        decrypt_rc=$?
+-                        if [ "$decrypt_rc" -eq 3 ]; then
+-                            log "Happ crypt4 body for section '$section' needs openssl, base64, sha256sum and od" "error"
+-                        else
+-                            log "Subscription body for section '$section' is Happ crypt4 and did not decrypt with User-Agent '$effective_user_agent'; trying next candidate" "warn"
+-                        fi
+-                        continue
+-                    fi
++        if [ "$(happ_body_kind "$tmpfile")" = crypt4 ]; then
++            if happ_decrypt_crypt4 - "$fallback_tmp" "${SUBSCRIPTION_HWID:-}" "$tmpfile" &&
++                mv -f "$fallback_tmp" "$tmpfile"; then
++                :
++            else
++                decrypt_rc=$?
++                if [ "$decrypt_rc" -eq 3 ]; then
++                    log "Happ crypt4 body for section '$section' needs local crypto tools (install openssl-util) and temporary storage" "error"
++                else
++                    log "Subscription body for section '$section' is Happ crypt4 and did not decrypt with User-Agent '$effective_user_agent'; trying next candidate" "warn"
+                 fi
++                rm -f "$fallback_tmp"
++                continue
+             fi
+         fi
+         if subscription_body_is_binary "$tmpfile"; then
+@@ -1009,9 +1006,9 @@ download_subscription_into_cache() {
+     # body won above, so ask once more as an Xray client and keep the fuller list. An Xray client
+     # that won is cached and goes first next time (no second request); when the Xray answer was no
+     # fuller, that is remembered for SUBSCRIPTION_XRAY_PROBE_TTL_MINUTES.
+-    case " $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in
+-    *" $winning_user_agent "*) ;;
+-    *)
++    case "$subscription_kind: $SUBSCRIPTION_USER_AGENT_XRAY_CANDIDATES " in
++    plain:*" $winning_user_agent "*) ;;
++    plain:*)
+         probed_marker="${user_agent_cache_path}.probed"
+         if [ -z "$configured_user_agent" ] && [ "$subscription_format_preference" = "auto" ] &&
+             [ -z "$(find "$probed_marker" -mmin "-$SUBSCRIPTION_XRAY_PROBE_TTL_MINUTES" 2>/dev/null)" ]; then
+diff --git a/netshift/files/usr/lib/helpers.sh b/netshift/files/usr/lib/helpers.sh
+index 7febea9e..2d25034a 100644
+--- a/netshift/files/usr/lib/helpers.sh
++++ b/netshift/files/usr/lib/helpers.sh
+@@ -1558,10 +1558,10 @@ subscription_url_is_http() {
+ # of a 16-byte IV plus the ciphertext. crypt5 is RSA plus ChaCha20 and needs
+ # Happ's client key table, which this build does not ship.
+ happ_link_kind() {
+-    local low input
++    local low
+ 
+-    input="${1%%#*}"
+-    low=$(printf '%s' "$input" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
++    low=$(printf '%.128s' "$1" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
++    low="${low%%#*}"
+     case "$low" in
+     happ://crypt4 | happ://crypt4/ | happ://crypt4/* | crypt4 | crypt4/ | crypt4/*) printf '%s\n' crypt4 ;;
+     happ://crypt5 | happ://crypt5/ | happ://crypt5/* | crypt5 | crypt5/ | crypt5/*) printf '%s\n' crypt5 ;;
+@@ -1572,17 +1572,23 @@ happ_link_kind() {
+     esac
+ }
+ 
++# Returns the kind from a bounded prefix without loading the downloaded body.
++happ_body_kind() {
++    happ_link_kind "$(head -c 128 "$1")"
++}
++
+ _happ_b64_decode() {
+-    local payload rem pad
++    local encoded="$1" output="$2" size rem pad
+ 
+-    payload=$(printf '%s' "$1" | tr -d ' \t\r\n' | tr '_-' '/+')
+-    rem=$((${#payload} % 4))
++    size=$(wc -c < "$encoded" | tr -d ' ')
++    [ "$size" -gt 0 ] && [ "$size" -le 11184812 ] || return 1
++    rem=$((size % 4))
+     [ "$rem" -eq 1 ] && return 1
+     pad=""
+     [ "$rem" -eq 2 ] && pad="=="
+     [ "$rem" -eq 3 ] && pad="="
+-    printf '%s' "${payload}${pad}" | base64 -d > "$2" 2> /dev/null || return 1
+-    [ -s "$2" ]
++    { cat "$encoded"; printf '%s' "$pad"; } | tr '_-' '/+' | base64 -d > "$output" 2> /dev/null || return 1
++    [ -s "$output" ]
+ }
+ 
+ _happ_plaintext_looks_like_subscription() {
+@@ -1604,23 +1610,53 @@ _happ_plaintext_looks_like_subscription() {
+     return 1
+ }
+ 
+-# $1 link or one-line payload, $2 destination file, $3 optional HWID.
++# $1 link (or "-" for a body at $4), $2 destination file, $3 optional HWID.
+ # 0 plaintext written, 1 the value is not crypt4, 2 crypt4 that did not open,
+-# 3 crypt4 but a required local crypto utility is missing.
++# 3 a required utility or local temporary storage is unavailable.
+ happ_decrypt_crypt4() {
+-    local kind input payload work raw ivhex key secret ok
++    local kind input work raw ivhex key secret ok
+ 
+-    kind=$(happ_link_kind "$1")
+-    [ "$kind" = "crypt4" ] || return 1
++    if [ "$1" = - ]; then
++        input="$4"
++        kind="$(happ_body_kind "$input")"
++    else
++        [ "${#1}" -le 11184940 ] || return 2
++        kind="$(happ_link_kind "$1")"
++    fi
++    [ "$kind" = crypt4 ] || return 1
+     command -v openssl > /dev/null 2>&1 || return 3
+     command -v base64 > /dev/null 2>&1 || return 3
+     command -v sha256sum > /dev/null 2>&1 || return 3
+     command -v od > /dev/null 2>&1 || return 3
+-    input="${1%%#*}"
+-    payload=$(printf '%s' "$input" | sed -e 's/^[Hh][Aa][Pp][Pp]:\/\/[Cc][Rr][Yy][Pp][Tt]4\///' -e 's/^[Cc][Rr][Yy][Pp][Tt]4\///')
+-    work=$(mktemp -d "${TMPDIR:-/tmp}/netshift-happ.XXXXXX") || return 2
++    work=$(mktemp -d "${TMPDIR:-/tmp}/netshift-happ.XXXXXX") || return 3
++    if [ "$1" != - ]; then
++        input="$work/link"
++        printf '%s\n' "$1" > "$input" || { rm -rf "$work"; return 3; }
++    fi
++
++    # Only a one-line wrapped payload is accepted; its base64 is kept on disk.
++    # A small allowance above the base64 limit is for the scheme and line ending.
++    if [ "$(wc -c < "$input" | tr -d ' ')" -gt 11184940 ] ||
++        ! awk '
++            NR > 1 { exit 1 }
++            {
++                sub(/#.*/, "")
++                gsub(/[[:space:]]/, "")
++                slash = index($0, "/")
++                if (tolower(substr($0, 1, 7)) == "happ://") {
++                    $0 = substr($0, 8)
++                    slash = index($0, "/")
++                }
++                if (!slash || tolower(substr($0, 1, slash - 1)) != "crypt4") exit 1
++                printf "%s", substr($0, slash + 1)
++            }
++        ' "$input" > "$work/encoded"; then
++        rm -rf "$work"
++        return 2
++    fi
++
+     ok=1
+-    if _happ_b64_decode "$payload" "$work/raw"; then
++    if _happ_b64_decode "$work/encoded" "$work/raw"; then
+         raw=$(wc -c < "$work/raw" | tr -d ' ')
+         if [ "$raw" -ge 32 ] && [ "$raw" -le 8388608 ] && [ "$((raw % 16))" -eq 0 ]; then
+             dd if="$work/raw" of="$work/iv" bs=16 count=1 2> /dev/null
+@@ -1632,8 +1668,7 @@ happ_decrypt_crypt4() {
+                 [ "${#key}" -eq 64 ] || continue
+                 if openssl enc -d -aes-256-cbc -K "$key" -iv "$ivhex" -in "$work/ct" -out "$work/pt" 2> /dev/null \
+                     && _happ_plaintext_looks_like_subscription "$work/pt" "$work/decoded"; then
+-                    cat "$work/pt" > "$2"
+-                    ok=0
++                    if cat "$work/pt" > "$2"; then ok=0; else ok=3; fi
+                     break
+                 fi
+             done
+@@ -1641,6 +1676,7 @@ happ_decrypt_crypt4() {
+     fi
+     rm -rf "$work"
+     [ "$ok" -eq 0 ] && return 0
++    [ "$ok" -eq 3 ] && return 3
+     return 2
+ }
+ 
+diff --git a/tests/entrypoint.sh b/tests/entrypoint.sh
+index ba161f9c..7c3583da 100755
+--- a/tests/entrypoint.sh
++++ b/tests/entrypoint.sh
+@@ -26499,7 +26499,8 @@ test_happ_crypt4() {
+         rm -rf "$work"
+         return
+     fi
+-    if ! command -v openssl > /dev/null 2>&1 || ! command -v base64 > /dev/null 2>&1 || ! command -v sha256sum > /dev/null 2>&1; then
++    if ! command -v openssl > /dev/null 2>&1 || ! command -v base64 > /dev/null 2>&1 ||
++        ! command -v sha256sum > /dev/null 2>&1 || ! command -v od > /dev/null 2>&1; then
+         fail "OpenWrt smoke image has crypt4 crypto dependencies"
+         rm -rf "$work"
+         return
+@@ -26540,6 +26541,36 @@ test_happ_crypt4() {
+     else
+         fail "default salt was not tried after an unrelated section HWID"
+     fi
++    # Encrypt a response larger than the old 8193-byte ceiling.
++    awk -v node="$plain" 'BEGIN { for (i = 1; i <= 100; i++) print node i }' > "$work/plain-large"
++    openssl enc -aes-256-cbc -K "$key" -iv "$iv" -in "$work/plain-large" -out "$work/ct"
++    {
++        printf '  HaPP://Crypt4/'
++        cat "$work/iv" "$work/ct" | base64 | tr -d '\n'
++        printf '\r\n'
++    } > "$work/http-body"
++    if [ "$(wc -c < "$work/http-body")" -gt 8193 ] &&
++        [ "$(happ_body_kind "$work/http-body")" = crypt4 ] &&
++        happ_decrypt_crypt4 - "$work/out" wrong-hwid "$work/http-body" &&
++        cmp -s "$work/plain-large" "$work/out"; then
++        pass "large HTTPS body decrypts from a file"
++    else
++        fail "large HTTPS body did not decrypt"
++    fi
++    if (
++        eval "$(awk '/^fetch_subscription_candidate\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$NETSHIFT_SRC/usr/bin/netshift")"
++        download_subscription() { cp "$work/http-body" "$2"; }
++        normalize_subscription_to_singbox() {
++            cmp -s "$1" "$work/plain-large" || return 1
++            printf '%s\n' '{"outbounds":[{"type":"vless","tag":"test"}]}' > "$2"
++        }
++        fetch_subscription_candidate main https://example.invalid/sub "$work/fetched" '' test 0 &&
++            validate_subscription_file "$work/fetched"
++    ); then
++        pass "downloaded crypt4 response reaches the normal subscription parser"
++    else
++        fail "downloaded crypt4 response did not reach the normal subscription parser"
++    fi
+     if [ "$(happ_link_kind "happ://crypt5/aaaa")" = "crypt5" ] && [ "$(happ_link_kind "crypt2/aaaa")" = "crypt2" ] && [ "$(happ_link_kind "happ://crypt3/aaaa")" = "crypt3" ]; then
+         pass "unsupported-happ-encryption-kinds-are-distinguished"
+     else

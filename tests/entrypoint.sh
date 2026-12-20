@@ -11685,6 +11685,409 @@ SUBEOF
 }
 
 # ─────────────────────────────────────────────────────────────────
+# Test: per-section ClientHello cures (cure_fragment / cure_record_fragment /
+# cure_no_mlkem / cure_spoof_sni)
+# ─────────────────────────────────────────────────────────────────
+# Checks the set_section_tls_cure gates (per core), the link path (which tls
+# fields each core gets, the 1.12 fragment+record companion, QUIC protocols
+# left alone) and the subscription batch patch. The wire behaviour itself is
+# verified by hand against tcpdump captures (fragments appear as separate TCP
+# segments split at the SNI dots).
+test_tls_cure() {
+    header "ClientHello cures (fragment / record_fragment / no_mlkem / spoof)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    local f
+    for f in constants.sh helpers.sh sing_box_config_manager.sh sing_box_config_facade.sh helpers.jq; do
+        if [ ! -r "$lib/$f" ]; then
+            skip "tls_cure - $f not found"
+            return
+        fi
+    done
+    if [ ! -r "$bin" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "tls_cure - bin/netshift or jq not found"
+        return
+    fi
+    mkdir -p /usr/lib/netshift
+    for f in constants.sh helpers.sh sing_box_config_manager.sh sing_box_config_facade.sh helpers.jq; do
+        ln -sf "$lib/$f" "/usr/lib/netshift/$f"
+    done
+
+    local out
+    out="$(
+        TC_LOG="/tmp/netshift-tlscure-$$.log"
+        : > "$TC_LOG"
+        log() { printf '[%s] %s\n' "${2:-info}" "$1" >> "$TC_LOG"; }
+        echolog() { log "$1" "${2:-info}"; }
+        nolog() { :; }
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        NETSHIFT_LIB="$lib"
+        . "$lib/sing_box_config_manager.sh"
+        . "$lib/sing_box_config_facade.sh"
+        eval "$(awk -v f="set_section_tls_cure" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+
+        config_get() {
+            local _v
+            eval "_v=\"\${TC_${2}_${3}:-}\""
+            [ -n "$_v" ] || case "$3" in
+            connection_type) _v="${TC_conn:-proxy}" ;;
+            proxy_config_type) _v="${TC_ptype:-url}" ;;
+            cure_spoof_sni) _v="${TC_s_cure_spoof_sni:-}" ;;
+            esac
+            eval "$1=\"\$_v\""
+        }
+        config_get_bool() {
+            local _v
+            eval "_v=\"\${TC_${2}_${3}:-}\""
+            [ -n "$_v" ] || _v="$4"
+            case "$_v" in 1 | on | true | yes | enabled) _v=1 ;; *) _v=0 ;; esac
+            eval "$1=\"\$_v\""
+        }
+
+        gates() { # $1=core, $2..=options fragment record no_mlkem spoof
+            NETSHIFT_SING_BOX_VERSION="$1"
+            TC_s_cure_fragment="${2:-}"
+            TC_s_cure_record_fragment="${3:-}"
+            TC_s_cure_no_mlkem="${4:-}"
+            TC_s_cure_spoof_sni="${5:-}"
+            : > "$TC_LOG"
+            set_section_tls_cure s
+        }
+        flags() { printf '%s%s%s[%s]' "$NETSHIFT_TLS_CURE_FRAGMENT" "$NETSHIFT_TLS_CURE_RECORD_FRAGMENT" "$NETSHIFT_TLS_CURE_NO_MLKEM" "$NETSHIFT_TLS_CURE_SPOOF"; }
+        warned() { grep -q "$1" "$TC_LOG" && echo yes || echo no; }
+
+        gates 1.14.1-extended-2.7.3 1 0 1 mask.example
+        echo "gates-all-on:$(flags)"
+        gates 1.12.22 1 "" 1 mask.example
+        echo "gates-stock-1.12-fragment-record:$(flags)"
+        echo "gates-stock-1.12-info:$(grep -q "also rewrites the greeting into records" "$TC_LOG" && echo yes || echo no)"
+        echo "gates-stock-1.12-mlkem-skipped:$(grep -q "cure_no_mlkem needs sing-box" "$TC_LOG" && echo yes || echo no)"
+        gates 1.12.22 "" "" "" mask.example
+        echo "gates-stock-1.12-spoof-skipped:$(grep -q "cure_spoof_sni needs sing-box" "$TC_LOG" && echo yes || echo no)"
+        gates 1.14.1 "" "" "" ""
+        echo "gates-off-silent:$([ -s "$TC_LOG" ] && echo no || echo yes)"
+        TC_conn="vpn"
+        gates 1.14.1 1 1 1 mask.example
+        echo "gates-vpn-section-empty:$(flags)"
+
+        LINK_T='vless://11111111-2222-3333-4444-555555555555@t.example.com:443?encryption=none&security=tls&sni=t.example.com&type=tcp'
+        LINK_HY2='hysteria2://pw@h.example.com:443/?sni=h.example.com'
+        LINK_R='vless://11111111-2222-3333-4444-555555555555@r.example.com:443?encryption=none&flow=xtls-rprx-vision&fp=chrome&pbk=jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0&security=reality&sid=0123abcd&sni=r.example.com&type=tcp'
+        base='{"outbounds":[]}'
+        fields() { printf '%s' "$1" | jq -r '.outbounds[0].tls | [.fragment // "absent", .record_fragment // "absent", ((.curve_preferences // []) | join("+")) // "absent", .spoof // "absent"] | @tsv'; }
+
+        NETSHIFT_TLS_CURE_FRAGMENT=1
+        NETSHIFT_SING_BOX_VERSION="1.14.1"
+        echo "link-1.14-fragment-only:$(fields "$(sing_box_cf_add_proxy_outbound "$base" t "$LINK_T" 0)" | tr '\t' ',')"
+        NETSHIFT_SING_BOX_VERSION="1.12.22"
+        echo "link-1.12-fragment-plus-record:$(fields "$(sing_box_cf_add_proxy_outbound "$base" t "$LINK_T" 0)" | tr '\t' ',')"
+        NETSHIFT_TLS_CURE_RECORD_FRAGMENT=1
+        NETSHIFT_SING_BOX_VERSION="1.14.1"
+        echo "link-record-explicit:$(fields "$(sing_box_cf_add_proxy_outbound "$base" t "$LINK_T" 0)" | tr '\t' ',')"
+        NETSHIFT_TLS_CURE_RECORD_FRAGMENT=0
+        NETSHIFT_TLS_CURE_NO_MLKEM=1
+        echo "link-no-mlkem-curves:$(fields "$(sing_box_cf_add_proxy_outbound "$base" t "$LINK_T" 0)" | tr '\t' ',')"
+        NETSHIFT_TLS_CURE_SPOOF="mask.example"
+        echo "link-spoof:$(fields "$(sing_box_cf_add_proxy_outbound "$base" t "$LINK_T" 0)" | tr '\t' ',')"
+        echo "link-hy2-untouched:$(fields "$(sing_box_cf_add_proxy_outbound "$base" h "$LINK_HY2" 0)" | tr '\t' ',')"
+        # Reality + the key share on purpose: the no-MLKEM cure must not fight it
+        NETSHIFT_TLS_CURE_SPOOF=""
+        NETSHIFT_REALITY_MLKEM=1
+        echo "link-reality-mlkem-vs-no-mlkem:$(fields "$(sing_box_cf_add_proxy_outbound "$base" r "$LINK_R" 0)" | tr '\t' ',')"
+        NETSHIFT_REALITY_MLKEM=0
+        unset NETSHIFT_TLS_CURE_FRAGMENT NETSHIFT_TLS_CURE_RECORD_FRAGMENT NETSHIFT_TLS_CURE_NO_MLKEM NETSHIFT_TLS_CURE_SPOOF
+
+        SUBJ="/tmp/netshift-tlscure-sub-$$.json"
+        cat > "$SUBJ" << 'SUBEOF'
+{"outbounds":[
+ {"type":"vless","tag":"tls-node","server":"t.example.com","server_port":443,"uuid":"11111111-2222-3333-4444-555555555555","tls":{"enabled":true,"server_name":"t.example.com"}},
+ {"type":"hysteria2","tag":"hy2-node","server":"h.example.com","server_port":443,"password":"x","tls":{"enabled":true,"server_name":"h.example.com"}},
+ {"type":"trojan","tag":"plain-node","server":"p.example.com","server_port":443,"password":"x"},
+ {"type":"vless","tag":"curves-node","server":"c.example.com","server_port":443,"uuid":"11111111-2222-3333-4444-555555555555","tls":{"enabled":true,"server_name":"c.example.com","curve_preferences":["X25519"]}}
+]}
+SUBEOF
+        NETSHIFT_SING_BOX_VERSION="1.14.1"
+        NETSHIFT_TLS_CURE_FRAGMENT=1
+        NETSHIFT_TLS_CURE_NO_MLKEM=1
+        BATCH="$(sing_box_cf_prepare_subscription_batch "$base" "$SUBJ" "[]" "[]")"
+        echo "batch-fragment:$(printf '%s' "$BATCH" | jq -r '[.outbounds[] | select(.tag=="tls-node") | .tls.fragment // "absent"][0]')"
+        echo "batch-hy2-untouched:$(printf '%s' "$BATCH" | jq -r '[.outbounds[] | select(.tag=="hy2-node") | .tls.fragment // "absent"][0]')"
+        echo "batch-no-tls-untouched:$(printf '%s' "$BATCH" | jq -r '[.outbounds[] | select(.tag=="plain-node") | has("tls")][0]')"
+        echo "batch-provider-curves-kept:$(printf '%s' "$BATCH" | jq -r '[.outbounds[] | select(.tag=="curves-node") | (.tls.curve_preferences | join("+"))][0]')"
+        NETSHIFT_SING_BOX_VERSION="1.12.22"
+        BATCH="$(sing_box_cf_prepare_subscription_batch "$base" "$SUBJ" "[]" "[]")"
+        echo "batch-1.12-record-companion:$(printf '%s' "$BATCH" | jq -r '[.outbounds[] | select(.tag=="tls-node") | .tls.record_fragment // "absent"][0]')"
+        unset NETSHIFT_TLS_CURE_FRAGMENT NETSHIFT_TLS_CURE_NO_MLKEM
+        rm -f "$SUBJ"
+    )" > /tmp/netshift-tlscure-out-$$
+
+    _tc_check() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+        fi
+    }
+    _tc_check "cures: all gates read on a new core" "gates-all-on:101[mask.example]"
+    _tc_check "cures: 1.12 fragment keeps the record companion" "gates-stock-1.12-fragment-record:100[]"
+    _tc_check "cures: the 1.12 companion is explained" "gates-stock-1.12-info:yes"
+    _tc_check "cures: 1.12 has no curve_preferences" "gates-stock-1.12-mlkem-skipped:yes"
+    _tc_check "cures: 1.12 has no spoof" "gates-stock-1.12-spoof-skipped:yes"
+    _tc_check "cures: options off stay silent" "gates-off-silent:yes"
+    _tc_check "cures: vpn sections have nothing to cure" "gates-vpn-section-empty:000[]"
+    _tc_check "cures, link: 1.14 gets fragment alone" "link-1.14-fragment-only:true,absent,,absent"
+    _tc_check "cures, link: 1.12 gets the companion" "link-1.12-fragment-plus-record:true,true,,absent"
+    _tc_check "cures, link: explicit record_fragment" "link-record-explicit:true,true,,absent"
+    _tc_check "cures, link: no-MLKEM writes the curve list" "link-no-mlkem-curves:true,absent,X25519+P256,absent"
+    _tc_check "cures, link: the SNI mask is written" "link-spoof:true,absent,X25519+P256,mask.example"
+    _tc_check "cures, link: hysteria2 is left alone" "link-hy2-untouched:absent,absent,,absent"
+    _tc_check "cures, link: no-MLKEM yields to reality_mlkem" "link-reality-mlkem-vs-no-mlkem:true,absent,,absent"
+    _tc_check "cures, batch: fragment on a TLS node" "batch-fragment:true"
+    _tc_check "cures, batch: hysteria2 untouched" "batch-hy2-untouched:absent"
+    _tc_check "cures, batch: a node without TLS is untouched" "batch-no-tls-untouched:false"
+    _tc_check "cures, batch: the provider's own curves are kept" "batch-provider-curves-kept:X25519"
+    _tc_check "cures, batch: 1.12 companion" "batch-1.12-record-companion:true"
+    rm -f /tmp/netshift-tlscure-out-$$
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: per-device rules (list device_sources on a section)
+# ─────────────────────────────────────────────────────────────────
+# The section's own route rule carries source_ip_cidr of its devices; the
+# shared tags (reject, direct, the check-proxy rule) are NOT scoped; a garbage
+# entry is dropped; an exclusion and a block section with devices get their own
+# dedicated rules instead of scoping the shared ones.
+test_device_sources() {
+    header "Per-device rules (device_sources)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$bin" ] || [ ! -r "$lib/sing_box_config_manager.sh" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "device_sources - missing pieces"
+        return
+    fi
+
+    local out
+    out="$(
+        DS_LOG="/tmp/netshift-ds-$$.log"
+        : > "$DS_LOG"
+        log() { printf '[%s] %s\n' "${2:-info}" "$1" >> "$DS_LOG"; }
+        echolog() { log "$1" "${2:-info}"; }
+        nolog() { :; }
+        # helpers.sh resolves its siblings from the runtime path.
+        mkdir -p /usr/lib/netshift
+        ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+        ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        NETSHIFT_LIB="$lib"
+        . "$lib/sing_box_config_manager.sh"
+        eval "$(awk -v f="add_section_device_source_handler" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+
+        config='{"outbounds":[],"route":{"rules":[{"outbound":"main-out","action":"route","__service_tag":"main-rule"}]}}'
+        add_section_device_source_handler "192.168.1.50" "main-rule" "s"
+        add_section_device_source_handler "192.168.2.0/24" "main-rule" "s"
+        add_section_device_source_handler "fe80::10" "main-rule" "s"
+        add_section_device_source_handler "bad host" "main-rule" "s"
+        add_section_device_source_handler "" "main-rule" "s"
+        echo "scoped=$(printf '%s' "$config" | jq -c '.route.rules[0].source_ip_cidr')"
+        echo "bad-warned=$(grep -q "not an address or subnet" "$DS_LOG" && echo yes || echo no)"
+        echo "entries-kept=$(grep -c "device_sources entry" "$DS_LOG")"
+    )" > /tmp/netshift-ds-out-$$
+
+    local scoped
+    scoped="$(printf '%s\n' "$out" | grep -F "scoped=" | cut -d= -f2-)"
+    if [ "$scoped" = '["192.168.1.50","192.168.2.0/24","fe80::10"]' ]; then
+        pass "device_sources: addresses and subnets land on the section rule"
+    else
+        fail "device_sources: addresses and subnets land on the section rule" "got [$scoped] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+    fi
+    printf '%s\n' "$out" | grep -qxF "bad-warned=yes" && pass "device_sources: a garbage entry is named and dropped" ||
+        fail "device_sources: a garbage entry is named and dropped"
+    printf '%s\n' "$out" | grep -qxF "entries-kept=2" && pass "device_sources: both invalid entries are named" ||
+        fail "device_sources: both invalid entries are named" "$(printf '%s\n' "$out" | grep -F "entries-kept")"
+    rm -f /tmp/netshift-ds-out-$$
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: panic mode (master "everything direct" switch)
+# ─────────────────────────────────────────────────────────────────
+# The panic() flow with stubbed UCI/init/snapshot: on takes a snapshot, stops
+# through the init script (procd-visible, no respawn) and sets the flag; off
+# clears it and starts through the init script; both are idempotent; start()
+# refuses to come up while the flag is on.
+test_panic() {
+    header "Panic mode"
+
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$bin" ]; then
+        skip "panic - bin/netshift not found"
+        return
+    fi
+    # start() must contain the gate
+    if grep -q "Panic mode is on: NetShift stays out of the network" "$bin"; then
+        pass "start(): the panic gate is present"
+    else
+        fail "start(): the panic gate is present"
+    fi
+
+    local out
+    out="$(
+        PN_LOG="/tmp/netshift-panic-$$.log"
+        : > "$PN_LOG"
+        log() { printf '[%s] %s\n' "${2:-info}" "$1" >> "$PN_LOG"; }
+        nolog() { :; }
+        . "${NETSHIFT_LIB_DIR}/constants.sh"
+        eval "$(awk -v f="panic" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+
+        PN_MODE=0
+        PN_CALLS=""
+        config_get_bool() { eval "$1=\"\$PN_MODE\""; }
+        config_get() { eval "$1=\"\$PN_MODE\""; }
+        uci_set() { PN_CALLS="$PN_CALLS set:$3=$4"; [ "$3" = "panic_mode" ] && PN_MODE="$4"; return 0; }
+        uci() { PN_CALLS="$PN_CALLS uci:$1:$2"; return 0; }
+        config_load() { return 0; }
+        snapshot_save() { PN_CALLS="$PN_CALLS snapshot"; return 0; }
+        mkdir -p /etc/init.d
+        printf '#!/bin/sh\ncase "$1" in stop) echo PN_INIT_STOP >> /tmp/netshift-panic-init.log ;; start) echo PN_INIT_START >> /tmp/netshift-panic-init.log ;; esac\n' > /etc/init.d/netshift
+        chmod +x /etc/init.d/netshift
+
+        echo "status-fresh:$(panic status)"
+        # on/off MUTATE the flag: run them outside the $( ) subshell, capture
+        # their JSON output to a file.
+        panic on > /tmp/netshift-panic-run.txt 2> /dev/null
+        echo "on:$(cat /tmp/netshift-panic-run.txt)"
+        echo "init-calls-on:$(cat /tmp/netshift-panic-init.log 2>/dev/null | tr '\n' ',')"
+        echo "status-after-on:$(panic status)"
+        panic on > /tmp/netshift-panic-run.txt 2> /dev/null
+        echo "on-again:$(cat /tmp/netshift-panic-run.txt)"
+        : > /tmp/netshift-panic-init.log
+        panic off > /tmp/netshift-panic-run.txt 2> /dev/null
+        echo "off:$(cat /tmp/netshift-panic-run.txt)"
+        echo "init-calls-off:$(cat /tmp/netshift-panic-init.log 2>/dev/null | tr '\n' ',')"
+        echo "status-after-off:$(panic status)"
+        panic off > /tmp/netshift-panic-run.txt 2> /dev/null
+        echo "off-again:$(cat /tmp/netshift-panic-run.txt)"
+        echo "snapshot-taken:$(printf '%s' "$PN_CALLS" | grep -c snapshot)"
+        echo "bad-action:$(panic explode)"
+        rm -f /tmp/netshift-panic-run.txt
+    )" > /tmp/netshift-panic-out-$$
+
+    _pn_check() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+        fi
+    }
+    _pn_check "status: off on a fresh config" "status-fresh:{\"panic\":false}"
+    _pn_check "panic on: snapshot, init stop, flag set" "on:{\"panic\":true,\"changed\":true}"
+    _pn_check "panic on: the init script did the stop" "init-calls-on:PN_INIT_STOP,"
+    _pn_check "status after on" "status-after-on:{\"panic\":true}"
+    _pn_check "panic on twice is a no-op" "on-again:{\"panic\":true,\"changed\":false}"
+    _pn_check "panic off clears the flag and starts" "off:{\"panic\":false,\"changed\":true}"
+    _pn_check "panic off: the init script did the start" "init-calls-off:PN_INIT_START,"
+    _pn_check "status after off" "status-after-off:{\"panic\":false}"
+    _pn_check "panic off twice is a no-op" "off-again:{\"panic\":false,\"changed\":false}"
+    _pn_check "one snapshot per panic-on" "snapshot-taken:1"
+    _pn_check "unknown action is an error" "bad-action:{\"error\":\"use on, off or status\"}"
+    rm -f /tmp/netshift-panic-out-$$ /etc/init.d/netshift
+}
+
+# ─────────────────────────────────────────────────────────────────
+# Test: check_server (verdict of a section's server)
+# ─────────────────────────────────────────────────────────────────
+# Stubs the Clash API delay, the selected group member, curl (the TCP probe)
+# and the generated config. Asserts the three verdicts and that the suggestion
+# accounts for the cures the section already has on.
+test_check_server() {
+    header "check_server verdicts"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if [ ! -r "$bin" ] || ! command -v jq > /dev/null 2>&1; then
+        skip "check_server - bin/netshift or jq not found"
+        return
+    fi
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/constants.sh" /usr/lib/netshift/constants.sh
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        eval "$(awk -v f="check_server" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        eval "$(awk -v f="clash_api_group_now" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+
+        CFG='{"outbounds":[{"tag":"main-out","type":"vless","server":"5.6.7.8","server_port":8443},{"tag":"member-1","type":"vless","server":"9.8.7.6","server_port":443}]}'
+        CS_DELAY=0
+        CS_NOW=""
+        CS_TCP_TIME="0"
+        CS_CURE_FRAGMENT=0
+        CS_CURE_RECORD=0
+        CS_CURE_SPOOF=""
+        CS_CURE_NO_MLKEM=0
+
+        uci() { case "$3" in netshift.main) return 0 ;; *) return 1 ;; esac; }
+        config_get() {
+            case "$3" in
+            connection_type) eval "$1=\"proxy\"" ;;
+            proxy_config_type) eval "$1=\"${CS_PTYPE:-url}\"" ;;
+            config_path) eval "$1=\"/tmp/netshift-cs-config.json\"" ;;
+            cure_fragment) eval "$1=\"$CS_CURE_FRAGMENT\"" ;;
+            cure_record_fragment) eval "$1=\"$CS_CURE_RECORD\"" ;;
+            cure_no_mlkem) eval "$1=\"$CS_CURE_NO_MLKEM\"" ;;
+            cure_spoof_sni) eval "$1=\"$CS_CURE_SPOOF\"" ;;
+            *) eval "$1=\"\"" ;;
+            esac
+        }
+        config_get_bool() { config_get "$@"; }
+        get_outbound_tag_by_section() { echo "$1-out"; }
+        clash_api() { echo "{\"delay\":$CS_DELAY}"; }
+        clash_api_group_now() { echo "$CS_NOW"; }
+        curl() { echo "$CS_TCP_TIME"; return 0; }
+
+        printf '%s' "$CFG" > /tmp/netshift-cs-config.json
+        CS_DELAY=5000
+        echo "works:$(check_server main)"
+        CS_DELAY=0
+        CS_TCP_TIME="0.010203"
+        echo "dpi-block:$(check_server main)"
+        CS_CURE_FRAGMENT=1
+        CS_CURE_RECORD=1
+        echo "dpi-block-cures-on:$(check_server main)"
+        CS_CURE_FRAGMENT=0
+        CS_CURE_RECORD=0
+        CS_TCP_TIME="0"
+        CS_PTYPE="hysteria2"
+        echo "quic-section:$(check_server main)"
+        CS_PTYPE="url"
+        echo "tcp-fail:$(check_server main)"
+        uci() { return 1; }
+        echo "unknown-section:$(check_server other)"
+    )" > /tmp/netshift-cs-out-$$
+
+    _cs_check() {
+        if printf '%s\n' "$out" | grep -qF -- "$2"; then
+            pass "$1"
+        else
+            fail "$1" "wanted [$2] in: $(printf '%s\n' "$out" | tr '\n' '|')"
+        fi
+    }
+    _cs_check "works: a delay answer is the good verdict" "works:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":5000,\"tcp_ok\":false,\"verdict\":\"works\",\"suggestion\":\"none\""
+    _cs_check "dpi_block: TCP ok without a delay" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"set cure_fragment=1 or cure_record_fragment=1"
+    _cs_check "dpi_block: existing cures change the advice" "\"tcp_ok\":true,\"verdict\":\"dpi_block\",\"suggestion\":\"fragment and record_fragment are already on"
+    _cs_check "a QUIC section is not TCP-probed" "\"tcp_ok\":false,\"verdict\":\"no_answer\""
+    _cs_check "no_answer: the TCP connect fails" "tcp-fail:{\"section\":\"main\",\"outbound\":\"main-out\",\"server\":\"5.6.7.8\",\"port\":8443,\"delay_ms\":0,\"tcp_ok\":false,\"verdict\":\"no_answer\""
+    _cs_check "an unknown section is an error" "unknown-section:{\"error\":\"unknown section\""
+    rm -f /tmp/netshift-cs-out-$$
+}
+
+
+# ─────────────────────────────────────────────────────────────────
 # Test: BitTorrent exclusion (issue #56)
 # ─────────────────────────────────────────────────────────────────
 # Exercises the REAL sing_box_configure_route (extracted verbatim from the bin,
@@ -17877,14 +18280,17 @@ test_latency_url() {
         config_get() {
             case "$3" in
             latency_test_url) if [ "${LTU_SET:-0}" = 1 ]; then eval "$1=\"\$LTU\""; else eval "$1=\"\${LTU:-$4}\""; fi ;;
+            urltest_testing_url) eval "$1=\"\${SECTION_LTU:-}\"" ;;
             *) eval "$1=\"$4\"" ;;
             esac
         }
         curl() { local a; for a in "$@"; do case "$a" in url=*) echo "{\"$a\":1}" ;; esac; done; }
-        asked() { clash_api get_proxy_latency p | jq -r 'keys[0]'; }
+        asked() { clash_api get_proxy_latency p 5000 "$@" | jq -r 'keys[0]'; }
         LTU=""; echo "latency-default:$(asked)"
         echo "latency-default-silent:$(grep -c 'Invalid latency_test_url' "$LOGF")"
         LTU="https://cp.cloudflare.com/generate_204"; echo "latency-custom:$(asked)"
+        SECTION_LTU="https://probe.example/204"; echo "latency-section:$(asked main)"
+        SECTION_LTU=""; echo "latency-section-empty:$(asked main)"
         : > "$LOGF"
         LTU="not a url"; echo "latency-invalid-falls-back:$(asked)"
         echo "latency-invalid-warned:$(grep -c "^\[warn\] Invalid latency_test_url 'not a url" "$LOGF")"
@@ -17905,6 +18311,8 @@ test_latency_url() {
     }
 
     _ltu_check "latency test: default URL when the setting is absent" 'latency-default:url=https://www.gstatic.com/generate_204'
+    _ltu_check "latency test: the section URL takes precedence" 'latency-section:url=https://probe.example/204'
+    _ltu_check "latency test: an empty section URL uses the global setting" 'latency-section-empty:url=https://cp.cloudflare.com/generate_204'
     _ltu_check "latency test: the default is not reported as invalid" 'latency-default-silent:0'
     _ltu_check "latency test: configured URL is used" 'latency-custom:url=https://cp.cloudflare.com/generate_204'
     _ltu_check "latency test: an invalid URL falls back to the default" 'latency-invalid-falls-back:url=https://www.gstatic.com/generate_204'
@@ -25381,6 +25789,110 @@ RJ
     rm -rf "$work"
 }
 
+test_legiz_rule_sets() {
+    header "legiz-ru/sb-rule-sets community rule sets (URLs, routing, DNS, nft subnets)"
+
+    local lib="${NETSHIFT_LIB_DIR}"
+    local bin="${NETSHIFT_SRC}/usr/bin/netshift"
+    if ! command -v jq > /dev/null 2>&1; then
+        skip "jq not available"
+        return
+    fi
+    if [ ! -r "$bin" ] || [ ! -r "$lib/sing_box_config_manager.sh" ] || [ ! -r "$lib/rulesets.sh" ]; then
+        fail "netshift bin / libraries not found"
+        return
+    fi
+
+    mkdir -p /usr/lib/netshift
+    ln -sf "$lib/helpers.jq" /usr/lib/netshift/helpers.jq
+    ln -sf "$lib/helpers.sh" /usr/lib/netshift/helpers.sh
+
+    local out
+    out="$(
+        . "$lib/constants.sh"
+        . "$lib/helpers.sh"
+        . "$lib/rulesets.sh"
+        . "$lib/sing_box_config_manager.sh"
+        log() { :; }
+        for fn in validate_service get_community_list_srs_url community_list_is_subnets_only \
+            configure_community_list_handler patch_section_route_rule_set patch_section_dns_rule_set \
+            rule_references_ruleset import_community_service_subnet_list_handler; do
+            eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{"{p=1} p{print} p&&/^\}/{exit}' "$bin")"
+        done
+
+        # 1. validate_service
+        v_ok=1
+        for s in legiz_ru_bundle legiz_rknasnblock legiz_no_russia_hosts legiz_discord_voice; do
+            validate_service "$s" || v_ok=0
+        done
+        echo "validate-valid=$v_ok"
+        if (validate_service "legiz_nonexistent") 2>/dev/null; then
+            echo "validate-invalid=accepted"
+        else
+            echo "validate-invalid=rejected"
+        fi
+
+        # 2. get_community_list_srs_url
+        echo "url-ru-bundle=$(get_community_list_srs_url legiz_ru_bundle)"
+        echo "url-rknasn=$(get_community_list_srs_url legiz_rknasnblock)"
+        echo "url-no-russia=$(get_community_list_srs_url legiz_no_russia_hosts)"
+        echo "url-discord-voice=$(get_community_list_srs_url legiz_discord_voice)"
+        echo "url-russia-inside=$(get_community_list_srs_url russia_inside)"
+
+        # 3. configure_community_list_handler
+        config_get() { eval "$1=\"${3:-}\""; }
+        get_download_detour_tag() { echo "direct-out"; }
+        base='{"dns":{"servers":[],"rules":[{"__service_tag":"fakeip-dns-rule-tag","server":"fakeip"}]},"route":{"rules":[{"__service_tag":"route-px","action":"route","outbound":"px-out"}],"rule_set":[]}}'
+
+        # domain-based legiz_ru_bundle -> route.rule_set + route rule + fakeip DNS rule
+        config="$base"
+        section_connection_type="proxy"
+        configure_community_list_handler "legiz_ru_bundle" "px" "route-px"
+        echo "bundle-rs=$(printf '%s' "$config" | jq -c '[.route.rule_set[] | {tag, url}]')"
+        echo "bundle-route=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.__service_tag == "route-px") | .rule_set] | first')"
+        echo "bundle-dns=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.__service_tag == "fakeip-dns-rule-tag") | .rule_set] | first')"
+
+        # subnet-only legiz_rknasnblock & legiz_discord_voice -> route.rule_set + route rule ONLY (no DNS rule)
+        config="$base"
+        section_connection_type="proxy"
+        configure_community_list_handler "legiz_rknasnblock" "px" "route-px"
+        configure_community_list_handler "legiz_discord_voice" "px" "route-px"
+        echo "subnets-route=$(printf '%s' "$config" | jq -c '[.route.rules[] | select(.__service_tag == "route-px") | .rule_set] | first')"
+        echo "subnets-dns=$(printf '%s' "$config" | jq -c '[.dns.rules[] | select(.__service_tag == "fakeip-dns-rule-tag") | .rule_set // null] | first')"
+
+        # subnet-only on a dns section -> skipped completely
+        config="$base"
+        section_connection_type="dns"
+        configure_community_list_handler "legiz_rknasnblock" "corp" "route-corp"
+        echo "dnssec-rs=$(printf '%s' "$config" | jq -c '.route.rule_set')"
+
+        # 4. import_community_service_subnet_list_handler
+        import_subnets_from_remote_json_file() { echo "import-json=$1"; }
+        import_community_service_subnet_list_handler "legiz_rknasnblock"
+        import_community_service_subnet_list_handler "legiz_discord_voice"
+    )"
+
+    _lg() {
+        if printf '%s\n' "$out" | grep -qxF -- "$2"; then pass "$1"; else fail "$1" "wanted [$2] in: $(printf '%s' "$out" | tr '\n' '~')"; fi
+    }
+
+    _lg "validate_service accepts all 4 legiz_* services" "validate-valid=1"
+    _lg "validate_service rejects unknown service" "validate-invalid=rejected"
+    _lg "legiz_ru_bundle URL" "url-ru-bundle=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs"
+    _lg "legiz_rknasnblock URL" "url-rknasn=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.srs"
+    _lg "legiz_no_russia_hosts URL" "url-no-russia=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/no-russia-hosts.srs"
+    _lg "legiz_discord_voice URL" "url-discord-voice=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.srs"
+    _lg "russia_inside URL unchanged" "url-russia-inside=https://github.com/itdoginfo/allow-domains/releases/latest/download/russia_inside.srs"
+    _lg "legiz_ru_bundle adds remote rule_set" 'bundle-rs=[{"tag":"px-legiz_ru_bundle-community-ruleset","url":"https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/ru-bundle.srs"}]'
+    _lg "legiz_ru_bundle attaches to route rule" 'bundle-route="px-legiz_ru_bundle-community-ruleset"'
+    _lg "legiz_ru_bundle attaches to FakeIP DNS rule" 'bundle-dns="px-legiz_ru_bundle-community-ruleset"'
+    _lg "subnet-only lists attach to route rule" 'subnets-route=["px-legiz_rknasnblock-community-ruleset","px-legiz_discord_voice-community-ruleset"]'
+    _lg "subnet-only lists do NOT attach to FakeIP DNS rule" 'subnets-dns=null'
+    _lg "subnet-only lists are skipped on dns sections" 'dnssec-rs=[]'
+    _lg "legiz_rknasnblock imports nft subnets from JSON" "import-json=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/rknasnblock.json"
+    _lg "legiz_discord_voice imports nft subnets from JSON" "import-json=https://raw.githubusercontent.com/legiz-ru/sb-rule-sets/main/discord-voice-ip-list.json"
+}
+
 main() {
     printf "${BOLD}Netshift Evolution — Smoke Test Suite${NC}\n"
     printf "Source: %s\n" "$NETSHIFT_SRC"
@@ -25510,6 +26022,7 @@ main() {
         hy2hop)      test_hy2_hop ;;
         filterpreview) test_filter_preview ;;
         sectiondns) test_section_own_dns ;;
+        legizrulesets) test_legiz_rule_sets ;;
         *)
             # a test by its function name, with or without the test_ prefix ("hy2_hop")
             case "$target" in

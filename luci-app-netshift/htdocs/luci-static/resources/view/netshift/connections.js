@@ -51,11 +51,19 @@ function buildConnections() {
   const root = E("div", { class: "cbi-section" });
 
   function closeOne(connection) {
-    main.NetShiftShellMethods.closeConnection(connection.id).then(() => refresh());
+    main.NetShiftShellMethods.closeConnection(connection.id).then(() =>
+      refresh(),
+    );
   }
 
   function closeAll() {
-    if (!window.confirm(_("Close all connections? Active downloads and calls will be interrupted."))) {
+    if (
+      !window.confirm(
+        _(
+          "Close all connections? Active downloads and calls will be interrupted.",
+        ),
+      )
+    ) {
       return;
     }
 
@@ -63,11 +71,10 @@ function buildConnections() {
   }
 
   function render() {
-    const shown = main
-      .sortConnections(
-        main.filterConnections(snapshot.connections, searchInput.value),
-        sortSelect.value,
-      );
+    const shown = main.sortConnections(
+      main.filterConnections(snapshot.connections, searchInput.value),
+      sortSelect.value,
+    );
 
     summary.textContent = failed
       ? _("The connection list is not available: is the service running?")
@@ -76,16 +83,26 @@ function buildConnections() {
     tableBody.replaceChildren(
       ...shown.map((connection) =>
         E("tr", { class: "tr" }, [
-          E("td", { class: "td", "data-title": _("Destination") }, [main.connectionTarget(connection)]),
-          E("td", { class: "td", "data-title": _("Protocol") }, [connection.network.toUpperCase()]),
-          E("td", { class: "td", "data-title": _("Source") }, [connection.source]),
+          E("td", { class: "td", "data-title": _("Destination") }, [
+            main.connectionTarget(connection),
+          ]),
+          E("td", { class: "td", "data-title": _("Protocol") }, [
+            connection.network.toUpperCase(),
+          ]),
+          E("td", { class: "td", "data-title": _("Source") }, [
+            connection.source,
+          ]),
           E("td", { class: "td", "data-title": _("Route") }, [
-            main.connectionRoute(connection) || sectionNameOf(connection.chains) || "-",
+            main.connectionRoute(connection) ||
+              sectionNameOf(connection.chains) ||
+              "-",
           ]),
           E("td", { class: "td", "data-title": _("Traffic") }, [
             `↓ ${main.prettyBytes(connection.download)} ↑ ${main.prettyBytes(connection.upload)}`,
           ]),
-          E("td", { class: "td", "data-title": _("Age") }, [ageText(connection)]),
+          E("td", { class: "td", "data-title": _("Age") }, [
+            ageText(connection),
+          ]),
           E("td", { class: "td" }, [
             E(
               "button",
@@ -137,7 +154,11 @@ function buildConnections() {
     E("div", { class: "cbi-value" }, [
       sortSelect,
       " ",
-      E("button", { class: "btn cbi-button-negative", click: closeAll }, _("Close all")),
+      E(
+        "button",
+        { class: "btn cbi-button-negative", click: closeAll },
+        _("Close all"),
+      ),
     ]),
     E("div", { class: "table" }, [
       E("table", { class: "table ns-table" }, [
@@ -168,7 +189,9 @@ function createConnectionsContent(connectionsSection) {
   const o = connectionsSection.option(form.DummyValue, "_connections");
 
   o.render = function () {
-    return Promise.resolve(E("div", { class: "cbi-value" }, [buildConnections()]));
+    return Promise.resolve(
+      E("div", { class: "cbi-value" }, [buildConnections()]),
+    );
   };
 }
 

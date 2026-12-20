@@ -77,6 +77,17 @@ constants, never hardcode.
 - PRs are accepted only after coordination with the authors via Telegram
   (`CODEOWNERS=@yandexru45`).
 
+## Maintainer-specific workflow
+
+- When asked to review my upstream PRs, check all open PRs authored by
+  `cergo666` and the checks on each current head. For failed checks, inspect
+  their logs and confirm whether a later commit actually fixed the failure; if
+  the current head still fails, fix the source and verify the relevant gates.
+- After changes intended for my fork, also prepare the next fork release unless
+  I say otherwise. “Increase by one” means increment the final numeric
+  component (for example, `0.9.12.7` → `0.9.12.8`). Follow the release steps
+  below, but leave commits, tags, pushes, and publication to the maintainer.
+
 ## Releases
 
 `PKG_VERSION` lives in `netshift/Makefile`. Pushing a tag (e.g. `0.9.7`)
